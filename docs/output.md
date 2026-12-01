@@ -13,6 +13,17 @@ The tool creates an HTML file at `./output/diff.html`.
 
 ![](./assets/html-example.png)
 
+## JSON
+
+With `--json-output`, the tool also writes `./output/diff.json`. It holds the same changes as `diff.md`, as structured fields, so other tools can read them without parsing Markdown. The format is described by the JSON Schema in [`diff.schema.json`](./diff.schema.json); the `schema` field (`argocd-diff-preview/v1`) identifies the version.
+
+- `totals` and each app's `kinds` match the numbers in the `diff.md` summary and per-Kind tables.
+- `apps` keep the same order as `diff.md`. Each app has a stable `id` (`<name>@<sourcePath>`), a `status` (`added`, `modified` or `deleted`) and an `emptyReason` (`none`, `no-resources` or `hidden-diff`).
+- With `--traverse-app-of-apps`, child apps carry `parent`: the name of the Application that rendered them. Root apps have no `parent` but a `sourcePath`. A `parent` can name an app that is not in `apps`, because unchanged apps are not listed.
+- Each resource has its raw unified diff in `diff` (the content of the `diff.md` code block without the `@@ Resource ... @@` line). Resources that `diff.md` does not count (skipped by `--ignore-resources`, or without changed lines) are not listed.
+- Nothing is truncated: `--max-diff-length` only applies to `diff.md`.
+- `warnings` lists the apps that failed to render when `--render-errors-as-warnings` is set.
+
 ## Fully rendered manifests
 
 The tool can optionally write the fully rendered manifests to disk via two flags:

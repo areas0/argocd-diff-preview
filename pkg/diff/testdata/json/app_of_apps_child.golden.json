@@ -1,0 +1,126 @@
+{
+  "schema": "argocd-diff-preview/v1",
+  "title": "prod-stateless-aks",
+  "generatedAt": "2026-12-01T09:30:00Z",
+  "totals": {
+    "apps": {
+      "added": 1,
+      "modified": 2,
+      "deleted": 0
+    },
+    "resources": {
+      "added": 1,
+      "modified": 2,
+      "deleted": 0
+    }
+  },
+  "stats": {
+    "applicationCount": 82,
+    "fullDurationSeconds": 134
+  },
+  "warnings": [],
+  "apps": [
+    {
+      "id": "root@clusters/prod/root.yaml",
+      "name": "root",
+      "sourcePath": "clusters/prod/root.yaml",
+      "status": "modified",
+      "emptyReason": "none",
+      "kinds": [
+        {
+          "kind": "Application",
+          "added": 0,
+          "modified": 1,
+          "deleted": 0
+        }
+      ],
+      "lines": {
+        "add": 1,
+        "del": 1
+      },
+      "resources": [
+        {
+          "kind": "Application",
+          "apiVersion": "argoproj.io/v1alpha1",
+          "namespace": "argocd",
+          "name": "child-a",
+          "status": "modified",
+          "lines": {
+            "add": 1,
+            "del": 1
+          },
+          "skipped": false,
+          "diff": "-    targetRevision: 1.0.0\n+    targetRevision: 1.1.0"
+        }
+      ]
+    },
+    {
+      "id": "child-a@parent: root",
+      "name": "child-a",
+      "parent": "root",
+      "status": "modified",
+      "emptyReason": "none",
+      "kinds": [
+        {
+          "kind": "Deployment",
+          "added": 0,
+          "modified": 1,
+          "deleted": 0
+        }
+      ],
+      "lines": {
+        "add": 1,
+        "del": 1
+      },
+      "resources": [
+        {
+          "kind": "Deployment",
+          "apiVersion": "apps/v1",
+          "namespace": "a",
+          "name": "a",
+          "status": "modified",
+          "lines": {
+            "add": 1,
+            "del": 1
+          },
+          "skipped": false,
+          "diff": "-        image: a:1.0.0\n+        image: a:1.1.0"
+        }
+      ]
+    },
+    {
+      "id": "grandchild@parent: unchanged-mid (appset: mid-set)",
+      "name": "grandchild",
+      "parent": "unchanged-mid",
+      "status": "added",
+      "emptyReason": "none",
+      "kinds": [
+        {
+          "kind": "ConfigMap",
+          "added": 1,
+          "modified": 0,
+          "deleted": 0
+        }
+      ],
+      "lines": {
+        "add": 1,
+        "del": 0
+      },
+      "resources": [
+        {
+          "kind": "ConfigMap",
+          "apiVersion": "v1",
+          "namespace": "g",
+          "name": "g",
+          "status": "added",
+          "lines": {
+            "add": 1,
+            "del": 0
+          },
+          "skipped": false,
+          "diff": "+kind: ConfigMap"
+        }
+      ]
+    }
+  ]
+}

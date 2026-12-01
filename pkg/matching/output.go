@@ -79,6 +79,9 @@ type AppDiff struct {
 	AddedLines    int
 	DeletedLines  int
 	EmptyReason   EmptyReason // Why Resources is empty (only meaningful when len(Resources) == 0)
+	// ParentName is the parent Application of an app-of-apps child (target
+	// branch value, falling back to base for deleted apps). Empty for roots.
+	ParentName string
 }
 
 // EmptyReason describes why an application section has no resource diffs
@@ -223,10 +226,14 @@ func generateAppDiff(pair Pair, contextLines uint, ignorePattern *regexp.Regexp,
 	if pair.Base != nil {
 		diff.OldName = pair.Base.Name
 		diff.OldSourcePath = pair.Base.SourcePath
+		diff.ParentName = pair.Base.ParentName
 	}
 	if pair.Target != nil {
 		diff.NewName = pair.Target.Name
 		diff.NewSourcePath = pair.Target.SourcePath
+		// Target wins (even when empty): the tree shown to reviewers is the
+		// post-PR one, so an app that became a root has no parent.
+		diff.ParentName = pair.Target.ParentName
 	}
 
 	// Determine action

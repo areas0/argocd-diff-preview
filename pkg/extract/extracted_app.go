@@ -20,6 +20,9 @@ type ExtractedApp struct {
 	SourcePath string
 	Manifests  []unstructured.Unstructured
 	Branch     git.BranchType
+	// ParentName is the name of the parent Application for child apps
+	// discovered through app-of-apps traversal. Empty for root apps.
+	ParentName string
 }
 
 // CreateExtractedApp creates an ExtractedApp from an ArgoResource

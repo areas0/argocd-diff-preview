@@ -21,6 +21,11 @@ type ArgoResource struct {
 	Name     string // The name is the original name of the Application
 	FileName string
 	Branch   git.BranchType
+	// ParentName is the name of the Application whose rendered manifests
+	// contained this resource (app-of-apps traversal). Empty for root apps
+	// found on disk. FileName keeps its human-readable "parent: <name>"
+	// breadcrumb; this field is the structured equivalent.
+	ParentName string
 }
 
 // NewArgoResource creates a new ArgoResource

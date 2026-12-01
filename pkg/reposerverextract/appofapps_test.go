@@ -16,6 +16,7 @@ package reposerverextract
 import (
 	"testing"
 
+	"github.com/dag-andersen/argocd-diff-preview/pkg/argoapplication"
 	"github.com/dag-andersen/argocd-diff-preview/pkg/git"
 	"github.com/stretchr/testify/assert"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -348,4 +349,33 @@ func TestPairKey_PrefixCollisionGuard(t *testing.T) {
 func TestPairKey_Nil(t *testing.T) {
 	// Must not panic on nil input.
 	assert.NotPanics(t, func() { pairKey(nil, 1) })
+}
+
+// TestNewChildApp_SetsParentNameAndKeepsBreadcrumb checks the structured
+// parent link on both child kinds while FileName keeps the exact breadcrumb
+// diff.md prints as the source path.
+func TestNewChildApp_SetsParentNameAndKeepsBreadcrumb(t *testing.T) {
+	parent := argoapplication.ArgoResource{Name: "root", Branch: git.Target, FileName: "clusters/root.yaml"}
+	branch := git.NewBranch("pr", git.Target)
+
+	cases := []struct {
+		name       string
+		breadcrumb string
+	}{
+		{"application child", "parent: root"},
+		{"applicationset-generated child", "parent: root (appset: my-set)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			child, err := newChildApp(makeUnstructuredApp("argocd", "child", specA()), "child", parent, tc.breadcrumb, "argocd", branch, "example/repo")
+			assert.NoError(t, err)
+			assert.Equal(t, "root", child.ParentName)
+			assert.Equal(t, tc.breadcrumb, child.FileName)
+			assert.Equal(t, git.Target, child.Branch)
+		})
+	}
+
+	// Roots built the normal way have no parent.
+	root := argoapplication.NewArgoResource(makeUnstructuredApp("argocd", "root", specA()), argoapplication.Application, "root", "root", "clusters/root.yaml", git.Target)
+	assert.Empty(t, root.ParentName)
 }

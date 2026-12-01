@@ -1,0 +1,63 @@
+{
+  "schema": "argocd-diff-preview/v1",
+  "title": "prod-stateless-aks",
+  "generatedAt": "2026-12-01T09:30:00Z",
+  "totals": {
+    "apps": {
+      "added": 0,
+      "modified": 1,
+      "deleted": 0
+    },
+    "resources": {
+      "added": 0,
+      "modified": 1,
+      "deleted": 0
+    }
+  },
+  "stats": {
+    "applicationCount": 82,
+    "fullDurationSeconds": 134
+  },
+  "warnings": [],
+  "apps": [
+    {
+      "id": "api-v1 -> api-v2@apps/api.yaml",
+      "name": "api-v2",
+      "oldName": "api-v1",
+      "sourcePath": "apps/api.yaml",
+      "status": "modified",
+      "emptyReason": "none",
+      "kinds": [
+        {
+          "kind": "Deployment",
+          "added": 0,
+          "modified": 1,
+          "deleted": 0
+        }
+      ],
+      "lines": {
+        "add": 1,
+        "del": 1
+      },
+      "resources": [
+        {
+          "kind": "Deployment",
+          "apiVersion": "apps/v1",
+          "namespace": "api",
+          "name": "api",
+          "oldKind": "StatefulSet",
+          "oldName": "api-old",
+          "oldNamespace": "legacy",
+          "oldApiVersion": "apps/v1beta2",
+          "status": "modified",
+          "lines": {
+            "add": 1,
+            "del": 1
+          },
+          "skipped": false,
+          "diff": "-  name: api-old\n+  name: api"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,102 @@
+{
+  "schema": "argocd-diff-preview/v1",
+  "title": "prod-stateless-aks",
+  "generatedAt": "2026-12-01T09:30:00Z",
+  "totals": {
+    "apps": {
+      "added": 0,
+      "modified": 1,
+      "deleted": 0
+    },
+    "resources": {
+      "added": 1,
+      "modified": 1,
+      "deleted": 1
+    }
+  },
+  "stats": {
+    "applicationCount": 82,
+    "fullDurationSeconds": 134
+  },
+  "warnings": [
+    {
+      "appId": "broken-app",
+      "appName": "broken-app",
+      "message": "failed to render: <helm> template error & more"
+    }
+  ],
+  "apps": [
+    {
+      "id": "web@apps/web.yaml",
+      "name": "web",
+      "sourcePath": "apps/web.yaml",
+      "status": "modified",
+      "emptyReason": "none",
+      "kinds": [
+        {
+          "kind": "ConfigMap",
+          "added": 1,
+          "modified": 0,
+          "deleted": 0
+        },
+        {
+          "kind": "Deployment",
+          "added": 0,
+          "modified": 1,
+          "deleted": 0
+        },
+        {
+          "kind": "Service",
+          "added": 0,
+          "modified": 0,
+          "deleted": 1
+        }
+      ],
+      "lines": {
+        "add": 3,
+        "del": 2
+      },
+      "resources": [
+        {
+          "kind": "Deployment",
+          "apiVersion": "apps/v1",
+          "namespace": "web",
+          "name": "web",
+          "status": "modified",
+          "lines": {
+            "add": 1,
+            "del": 1
+          },
+          "skipped": false,
+          "diff": "   spec:\n-    replicas: 1\n+    replicas: 3"
+        },
+        {
+          "kind": "ConfigMap",
+          "apiVersion": "v1",
+          "namespace": "web",
+          "name": "web-env",
+          "status": "added",
+          "lines": {
+            "add": 2,
+            "del": 0
+          },
+          "skipped": false,
+          "diff": "+apiVersion: v1\n+kind: ConfigMap"
+        },
+        {
+          "kind": "Service",
+          "apiVersion": "v1",
+          "namespace": "web",
+          "name": "web-old",
+          "status": "deleted",
+          "lines": {
+            "add": 0,
+            "del": 1
+          },
+          "skipped": false,
+          "diff": "-apiVersion: v1"
+        }
+      ]
+    }
+  ]
+}

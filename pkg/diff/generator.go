@@ -42,6 +42,7 @@ func GeneratePreview(
 	argocdUIURL string,
 	ignoreResourceRules []resource_filter.IgnoreResourceRule,
 	warnings []extract.Warning,
+	jsonOutput bool, // also write diff.json (structured, never truncated)
 ) (time.Duration, error) {
 	startTime := time.Now()
 	maxDiffMessageCharCount := maxCharCount
@@ -127,6 +128,17 @@ func GeneratePreview(
 	}
 	log.Debug().Msgf("Wrote html output to %s", htmlPath)
 
+	// JSON (opt-in via --json-output). Built from the same appDiffs as the
+	// markdown/HTML, after the hide-deleted-app-diff adjustment above.
+	if jsonOutput {
+		jsonPath := fmt.Sprintf("%s/diff.json", outputFolder)
+		report := buildJSONReport(title, appDiffs, statsInfo, warnings, time.Now())
+		if err := writeJSONReport(jsonPath, report); err != nil {
+			return time.Since(startTime), fmt.Errorf("failed to write json: %w", err)
+		}
+		log.Debug().Msgf("Wrote json output to %s", jsonPath)
+	}
+
 	log.Info().Msgf("🙏 Please check the %s and %s files for differences", markdownPath, htmlPath)
 
 	return time.Since(startTime), nil
@@ -146,20 +158,8 @@ func buildSummary(diffs []matching.AppDiff) string {
 
 	var summaryBuilder strings.Builder
 
-	addedCount := 0
-	deletedCount := 0
-	modifiedCount := 0
-
-	for _, d := range diffs {
-		switch d.Action {
-		case matching.ActionAdded:
-			addedCount++
-		case matching.ActionDeleted:
-			deletedCount++
-		case matching.ActionModified:
-			modifiedCount++
-		}
-	}
+	appCounts := countAppActions(diffs)
+	addedCount, deletedCount, modifiedCount := appCounts.added, appCounts.deleted, appCounts.modified
 
 	totalApps := addedCount + deletedCount + modifiedCount
 	fmt.Fprintf(&summaryBuilder, "Total: %d apps changed\n", totalApps)
@@ -195,19 +195,8 @@ func buildSummary(diffs []matching.AppDiff) string {
 	}
 
 	// Resource-level recap in Added / Deleted / Modified order.
-	var resAdded, resModified, resDeleted int
-	for _, d := range diffs {
-		for _, r := range d.Resources {
-			switch classifyResourceChange(d.Action, r) {
-			case resourceAdded:
-				resAdded++
-			case resourceDeleted:
-				resDeleted++
-			case resourceModified:
-				resModified++
-			}
-		}
-	}
+	resCounts := countResourceActions(diffs)
+	resAdded, resDeleted, resModified := resCounts.added, resCounts.deleted, resCounts.modified
 	if resAdded+resModified+resDeleted > 0 {
 		fmt.Fprintln(&summaryBuilder)
 		fmt.Fprintln(&summaryBuilder, "Resource recap:")
@@ -217,6 +206,51 @@ func buildSummary(diffs []matching.AppDiff) string {
 	}
 
 	return summaryBuilder.String()
+}
+
+// actionCounts holds added/modified/deleted tallies. Shared by the markdown
+// summary and the JSON totals so both outputs always report the same numbers.
+type actionCounts struct {
+	added    int
+	modified int
+	deleted  int
+}
+
+// countAppActions tallies apps by their matcher action (unchanged apps are
+// already filtered out by the matcher).
+func countAppActions(diffs []matching.AppDiff) actionCounts {
+	var c actionCounts
+	for _, d := range diffs {
+		switch d.Action {
+		case matching.ActionAdded:
+			c.added++
+		case matching.ActionDeleted:
+			c.deleted++
+		case matching.ActionModified:
+			c.modified++
+		}
+	}
+	return c
+}
+
+// countResourceActions tallies every resource of every app with
+// classifyResourceChange. Resources classified as unchanged (skipped or
+// zero-line) are not counted.
+func countResourceActions(diffs []matching.AppDiff) actionCounts {
+	var c actionCounts
+	for _, d := range diffs {
+		for _, r := range d.Resources {
+			switch classifyResourceChange(d.Action, r) {
+			case resourceAdded:
+				c.added++
+			case resourceDeleted:
+				c.deleted++
+			case resourceModified:
+				c.modified++
+			}
+		}
+	}
+	return c
 }
 
 // resourceAction categorises a single ResourceDiff as added/modified/deleted
@@ -485,20 +519,7 @@ func buildMatchingSections(diffs []matching.AppDiff, argocdUIURL string) ([]Mark
 		//   - per-resource headings "#### Kind namespace/name (apiVersion)";
 		//   - the "@@ Resource <action>: ... @@" pseudo-headers inside each
 		//     diff fence.
-		sections := make([]ResourceSection, len(d.Resources))
-		for i, r := range d.Resources {
-			sections[i] = ResourceSection{
-				Header:       r.Header(),
-				Kind:         r.Kind,
-				APIVersion:   r.APIVersion,
-				Namespace:    r.Namespace,
-				Name:         r.Name,
-				Content:      r.Content,
-				AddedLines:   r.AddedLines,
-				DeletedLines: r.DeletedLines,
-				IsSkipped:    r.IsSkipped,
-			}
-		}
+		sections := toResourceSections(d)
 
 		markdownSections = append(markdownSections, MarkdownSection{
 			appName:     d.PrettyName(),
@@ -520,6 +541,27 @@ func buildMatchingSections(diffs []matching.AppDiff, argocdUIURL string) ([]Mark
 	}
 
 	return markdownSections, htmlSections
+}
+
+// toResourceSections converts an app's matching.ResourceDiff list into the
+// ResourceSection shape the renderers (and the per-Kind aggregation) use.
+// Shared by buildMatchingSections and the JSON builder.
+func toResourceSections(d matching.AppDiff) []ResourceSection {
+	sections := make([]ResourceSection, len(d.Resources))
+	for i, r := range d.Resources {
+		sections[i] = ResourceSection{
+			Header:       r.Header(),
+			Kind:         r.Kind,
+			APIVersion:   r.APIVersion,
+			Namespace:    r.Namespace,
+			Name:         r.Name,
+			Content:      r.Content,
+			AddedLines:   r.AddedLines,
+			DeletedLines: r.DeletedLines,
+			IsSkipped:    r.IsSkipped,
+		}
+	}
+	return sections
 }
 
 // buildAppURLFromDiff builds the ArgoCD UI URL for an app diff

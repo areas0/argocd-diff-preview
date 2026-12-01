@@ -18,6 +18,7 @@ import (
 // Flags for test configuration
 var (
 	update        = flag.Bool("update", false, "update expected output files with actual output")
+	updateJSON    = flag.Bool("update-json", false, "update only the expected output.json files (app-of-apps cases), leaving output.md/output.html untouched")
 	useDocker     = flag.Bool("docker", false, "use Docker instead of Go binary")
 	debug         = flag.Bool("debug", false, "enable debug mode for the tool")
 	createCluster = flag.Bool("create-cluster", false, "force creation of a new cluster (deletes existing one)")
@@ -353,6 +354,58 @@ func normalizeOutput(s string) string {
 	return timePattern.ReplaceAllString(s, "Xs]")
 }
 
+// jsonVolatilePatterns match the diff.json fields that vary between runs.
+var jsonVolatilePatterns = []struct {
+	re   *regexp.Regexp
+	repl string
+}{
+	{regexp.MustCompile(`"generatedAt": "[^"]*"`), `"generatedAt": "X"`},
+	{regexp.MustCompile(`"fullDurationSeconds": \d+`), `"fullDurationSeconds": 0`},
+}
+
+// normalizeJSONOutput blanks the timestamp and run duration in diff.json.
+func normalizeJSONOutput(s string) string {
+	for _, p := range jsonVolatilePatterns {
+		s = p.re.ReplaceAllString(s, p.repl)
+	}
+	return s
+}
+
+// compareJSONOutput checks diff.json against <expectedDir>/output.json for
+// cases that run with --json-output (the app-of-apps cases). It is written
+// by -update and by -update-json.
+func compareJSONOutput(t *testing.T, tc TestCase, expectedDir, outputDir string) {
+	if tc.TraverseAppOfApps != "true" {
+		return
+	}
+	actual, err := os.ReadFile(filepath.Join(outputDir, "diff.json"))
+	if err != nil {
+		t.Fatalf("Failed to read actual diff.json: %v", err)
+	}
+	normalized := normalizeJSONOutput(string(actual))
+	expectedPath := filepath.Join(expectedDir, "output.json")
+
+	if *update || *updateJSON {
+		if err := os.MkdirAll(expectedDir, 0755); err != nil {
+			t.Fatalf("Failed to create expected directory: %v", err)
+		}
+		if err := os.WriteFile(expectedPath, []byte(normalized), 0644); err != nil {
+			t.Fatalf("Failed to write expected JSON: %v", err)
+		}
+		t.Logf("Updated expected output.json for %s", tc.Name)
+		return
+	}
+
+	expected, err := os.ReadFile(expectedPath)
+	if err != nil {
+		t.Fatalf("Failed to read expected output.json: %v", err)
+	}
+	if normalized != string(expected) {
+		t.Errorf("JSON output mismatch for %s\n", tc.Name)
+		showDiff(t, "diff.json", string(expected), normalized)
+	}
+}
+
 // TestIntegration runs all integration tests
 func TestIntegration(t *testing.T) {
 	// Ensure we're in the integration-test directory
@@ -595,6 +648,10 @@ func runTestCase(t *testing.T, tc TestCase, createCluster bool) {
 
 	// Compare outputs
 	expectedDir := getExpectedDir(tc)
+	compareJSONOutput(t, tc, expectedDir, outputDir)
+	if *updateJSON {
+		return // -update-json leaves output.md/output.html untouched
+	}
 	compareOutput(t, tc, expectedDir, outputDir)
 }
 
@@ -892,6 +949,8 @@ func runWithDocker(tc TestCase, createCluster bool) error {
 
 	if tc.TraverseAppOfApps == "true" {
 		args = append(args, "-e", "TRAVERSE_APP_OF_APPS=true")
+		// App-of-apps cases also check the structured diff.json output.
+		args = append(args, "-e", "JSON_OUTPUT=true")
 	}
 
 	// Add image (no additional args needed - all config is via env vars)
@@ -987,6 +1046,8 @@ func buildArgs(tc TestCase, createCluster bool) []string {
 
 	if tc.TraverseAppOfApps == "true" {
 		args = append(args, "--traverse-app-of-apps")
+		// App-of-apps cases also check the structured diff.json output.
+		args = append(args, "--json-output")
 	}
 
 	// When the test requires cluster roles to be disabled (API mode or DisableClusterRoles flag),

@@ -1,0 +1,58 @@
+{
+  "schema": "argocd-diff-preview/v1",
+  "title": "prod-stateless-aks",
+  "generatedAt": "2026-12-01T09:30:00Z",
+  "totals": {
+    "apps": {
+      "added": 1,
+      "modified": 0,
+      "deleted": 0
+    },
+    "resources": {
+      "added": 1,
+      "modified": 0,
+      "deleted": 0
+    }
+  },
+  "stats": {
+    "applicationCount": 82,
+    "fullDurationSeconds": 134
+  },
+  "warnings": [],
+  "apps": [
+    {
+      "id": "new-app@apps/new.yaml",
+      "name": "new-app",
+      "sourcePath": "apps/new.yaml",
+      "status": "added",
+      "emptyReason": "none",
+      "kinds": [
+        {
+          "kind": "Namespace",
+          "added": 1,
+          "modified": 0,
+          "deleted": 0
+        }
+      ],
+      "lines": {
+        "add": 2,
+        "del": 0
+      },
+      "resources": [
+        {
+          "kind": "Namespace",
+          "apiVersion": "v1",
+          "namespace": "",
+          "name": "new-app",
+          "status": "added",
+          "lines": {
+            "add": 2,
+            "del": 0
+          },
+          "skipped": false,
+          "diff": "+apiVersion: v1\n+kind: Namespace"
+        }
+      ]
+    }
+  ]
+}

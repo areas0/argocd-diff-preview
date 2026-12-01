@@ -408,6 +408,7 @@ func run(cfg *Config) error {
 		cfg.ArgocdUIURL,
 		cfg.IgnoreResourceRules,
 		extractWarnings,
+		cfg.JSONOutput,
 	)
 	if err != nil {
 		log.Error().Msg("❌ Failed to generate diff")

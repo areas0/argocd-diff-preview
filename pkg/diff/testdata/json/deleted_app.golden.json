@@ -1,0 +1,58 @@
+{
+  "schema": "argocd-diff-preview/v1",
+  "title": "prod-stateless-aks",
+  "generatedAt": "2026-12-01T09:30:00Z",
+  "totals": {
+    "apps": {
+      "added": 0,
+      "modified": 0,
+      "deleted": 1
+    },
+    "resources": {
+      "added": 0,
+      "modified": 0,
+      "deleted": 1
+    }
+  },
+  "stats": {
+    "applicationCount": 82,
+    "fullDurationSeconds": 134
+  },
+  "warnings": [],
+  "apps": [
+    {
+      "id": "gone@apps/gone.yaml",
+      "name": "gone",
+      "sourcePath": "apps/gone.yaml",
+      "status": "deleted",
+      "emptyReason": "none",
+      "kinds": [
+        {
+          "kind": "Deployment",
+          "added": 0,
+          "modified": 0,
+          "deleted": 1
+        }
+      ],
+      "lines": {
+        "add": 0,
+        "del": 1
+      },
+      "resources": [
+        {
+          "kind": "Deployment",
+          "apiVersion": "apps/v1",
+          "namespace": "gone",
+          "name": "gone",
+          "status": "deleted",
+          "lines": {
+            "add": 0,
+            "del": 1
+          },
+          "skipped": false,
+          "diff": "-kind: Deployment"
+        }
+      ]
+    }
+  ]
+}

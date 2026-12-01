@@ -72,6 +72,7 @@ var (
 	DefaultWatchIfNoWatchPatternFound = true
 	DefaultIgnoreInvalidWatchPattern  = false
 	DefaultHideDeletedAppDiff         = false
+	DefaultJSONOutput                 = false
 	DefaultIgnoreResourceRules        = ""
 	DefaultArgocdLoginOptions         = ""
 	DefaultDisableClientThrottling    = true
@@ -126,6 +127,7 @@ type RawOptions struct {
 	LogFormat                  string `mapstructure:"log-format"`
 	Title                      string `mapstructure:"title"`
 	HideDeletedAppDiff         bool   `mapstructure:"hide-deleted-app-diff"`
+	JSONOutput                 bool   `mapstructure:"json-output"`
 	IgnoreResourceRules        string `mapstructure:"ignore-resources"`
 	DisableClientThrottling    bool   `mapstructure:"disable-client-throttling"`
 	ArgocdUIURL                string `mapstructure:"argocd-ui-url"`
@@ -171,6 +173,7 @@ type Config struct {
 	LogFormat                  string
 	Title                      string
 	HideDeletedAppDiff         bool
+	JSONOutput                 bool // also write <output-folder>/diff.json (see docs/output.md)
 	DisableClientThrottling    bool
 	RenderMethod               RenderMethod
 	ArgocdUIURL                string
@@ -268,6 +271,7 @@ func Parse() *Config {
 	viper.SetDefault("title", DefaultTitle)
 	viper.SetDefault("dry-run", DefaultDryRun)
 	viper.SetDefault("hide-deleted-app-diff", DefaultHideDeletedAppDiff)
+	viper.SetDefault("json-output", DefaultJSONOutput)
 	viper.SetDefault("ignore-resources", DefaultIgnoreResourceRules)
 	viper.SetDefault("disable-client-throttling", DefaultDisableClientThrottling)
 	viper.SetDefault("concurrency", DefaultConcurrency)
@@ -330,6 +334,7 @@ func Parse() *Config {
 	rootCmd.Flags().String("redirect-target-revisions", "", "List of target revisions to redirect")
 	rootCmd.Flags().String("title", DefaultTitle, "Custom title for the markdown output")
 	rootCmd.Flags().Bool("hide-deleted-app-diff", DefaultHideDeletedAppDiff, "Hide diff content for fully deleted applications (only show deletion header)")
+	rootCmd.Flags().Bool("json-output", DefaultJSONOutput, "Also write a machine-readable diff.json (schema argocd-diff-preview/v1) to the output folder. Never truncated by --max-diff-length")
 	rootCmd.Flags().String("argocd-ui-url", DefaultArgocdUIURL, "Argo CD URL to generate application links in diff output (e.g., https://argocd.example.com)")
 	rootCmd.Flags().Bool("output-app-manifests", DefaultOutputAppManifests, "Write per-application manifest files to the output folder (output/base/ and output/target/)")
 	rootCmd.Flags().Bool("output-branch-manifests", DefaultOutputBranchManifests, "Write all application manifests per branch to a single file (output/base-branch.yaml and output/target-branch.yaml)")
@@ -415,6 +420,7 @@ func (o *RawOptions) ToConfig() (*Config, error) {
 		LogFormat:                  o.LogFormat,
 		Title:                      o.Title,
 		HideDeletedAppDiff:         o.HideDeletedAppDiff,
+		JSONOutput:                 o.JSONOutput,
 		DisableClientThrottling:    o.DisableClientThrottling,
 		ArgocdUIURL:                o.ArgocdUIURL,
 		Concurrency:                o.Concurrency,
@@ -733,6 +739,9 @@ func (o *Config) LogConfig() {
 	}
 	if o.HideDeletedAppDiff {
 		log.Info().Msgf("✨ - hide-deleted-app-diff: %t", o.HideDeletedAppDiff)
+	}
+	if o.JSONOutput {
+		log.Info().Msgf("✨ - json-output: %t", o.JSONOutput)
 	}
 	if len(o.IgnoreResourceRules) > 0 {
 		ignoreResourceRuleStrings := make([]string, len(o.IgnoreResourceRules))

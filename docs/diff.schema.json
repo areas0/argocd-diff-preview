@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/areas0/argocd-diff-preview/docs/diff.schema.json",
+  "title": "argocd-diff-preview diff.json",
+  "description": "Machine-readable diff written by --json-output. One file per run (one cluster). Schema argocd-diff-preview/v1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "title", "generatedAt", "totals", "stats", "warnings", "apps"],
+  "properties": {
+    "schema": { "const": "argocd-diff-preview/v1" },
+    "title": { "type": "string", "description": "Value of --title." },
+    "generatedAt": { "type": "string", "format": "date-time", "description": "RFC3339 UTC timestamp." },
+    "totals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["apps", "resources"],
+      "properties": {
+        "apps": { "$ref": "#/$defs/counts" },
+        "resources": { "$ref": "#/$defs/counts" }
+      }
+    },
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["applicationCount", "fullDurationSeconds"],
+      "properties": {
+        "applicationCount": { "type": "integer", "minimum": 0 },
+        "fullDurationSeconds": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["appId", "appName", "message"],
+        "properties": {
+          "appId": { "type": "string" },
+          "appName": { "type": "string" },
+          "message": { "type": "string" }
+        }
+      }
+    },
+    "apps": { "type": "array", "items": { "$ref": "#/$defs/app" } }
+  },
+  "$defs": {
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["added", "modified", "deleted"],
+      "properties": {
+        "added": { "type": "integer", "minimum": 0 },
+        "modified": { "type": "integer", "minimum": 0 },
+        "deleted": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "lines": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["add", "del"],
+      "properties": {
+        "add": { "type": "integer", "minimum": 0 },
+        "del": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "status": { "enum": ["added", "modified", "deleted"] },
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "status", "emptyReason", "kinds", "lines", "resources"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "description": "<name>@<sourcePath>, stable and unique within a run." },
+        "name": { "type": "string", "description": "Name in the target branch, else in the base branch." },
+        "oldName": { "type": "string", "description": "Base-branch name, only when the app was renamed." },
+        "parent": { "type": "string", "description": "Parent Application of an app-of-apps child. Absent for roots. May name an app that is not in apps." },
+        "sourcePath": { "type": "string", "description": "File the app was found in. Roots only." },
+        "status": { "$ref": "#/$defs/status" },
+        "emptyReason": { "enum": ["none", "no-resources", "hidden-diff"] },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "added", "modified", "deleted"],
+            "properties": {
+              "kind": { "type": "string" },
+              "added": { "type": "integer", "minimum": 0 },
+              "modified": { "type": "integer", "minimum": 0 },
+              "deleted": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "lines": { "$ref": "#/$defs/lines" },
+        "resources": { "type": "array", "items": { "$ref": "#/$defs/resource" } }
+      }
+    },
+    "resource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "apiVersion", "namespace", "name", "status", "lines", "skipped", "diff"],
+      "properties": {
+        "kind": { "type": "string" },
+        "apiVersion": { "type": "string" },
+        "namespace": { "type": "string" },
+        "name": { "type": "string" },
+        "oldKind": { "type": "string" },
+        "oldName": { "type": "string" },
+        "oldNamespace": { "type": "string" },
+        "oldApiVersion": { "type": "string" },
+        "status": { "$ref": "#/$defs/status" },
+        "lines": { "$ref": "#/$defs/lines" },
+        "skipped": { "type": "boolean" },
+        "diff": { "type": "string", "description": "Unified diff text, never truncated." }
+      }
+    }
+  }
+}
