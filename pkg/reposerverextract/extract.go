@@ -72,7 +72,8 @@ func RenderApplicationsFromBothBranches(
 	baseApps []argoapplication.ArgoResource,
 	targetApps []argoapplication.ArgoResource,
 	prRepo string,
-) ([]extract.ExtractedApp, []extract.ExtractedApp, time.Duration, error) {
+	renderErrorsAsWarnings bool,
+) ([]extract.ExtractedApp, []extract.ExtractedApp, []extract.Warning, time.Duration, error) {
 	startTime := time.Now()
 
 	branchFolderByType := map[git.BranchType]string{
@@ -84,16 +85,16 @@ func RenderApplicationsFromBothBranches(
 		len(baseApps), len(targetApps))
 
 	if err := extract.VerifyNoApplicationSets(baseApps); err != nil {
-		return nil, nil, time.Since(startTime), err
+		return nil, nil, nil, time.Since(startTime), err
 	}
 
 	if err := extract.VerifyNoApplicationSets(targetApps); err != nil {
-		return nil, nil, time.Since(startTime), err
+		return nil, nil, nil, time.Since(startTime), err
 	}
 
 	namespacedScopedResources, err := argocd.K8sClient.GetListOfNamespacedScopedResources()
 	if err != nil {
-		return nil, nil, time.Since(startTime), fmt.Errorf("failed to get list of namespaced scoped resources: %w", err)
+		return nil, nil, nil, time.Since(startTime), fmt.Errorf("failed to get list of namespaced scoped resources: %w", err)
 	}
 
 	// Collect all unique repository URLs referenced by the Applications so that
@@ -106,7 +107,7 @@ func RenderApplicationsFromBothBranches(
 	// ArgoCD app controller does in controller/state.go before calling the repo server.
 	creds, err := FetchRepoCreds(context.Background(), argocd.K8sClient, argocd.Namespace, appRepoURLs)
 	if err != nil {
-		return nil, nil, time.Since(startTime), fmt.Errorf("failed to fetch repository credentials: %w", err)
+		return nil, nil, nil, time.Since(startTime), fmt.Errorf("failed to fetch repository credentials: %w", err)
 	}
 
 	// Create a single repo server client shared across all goroutines.
@@ -115,7 +116,7 @@ func RenderApplicationsFromBothBranches(
 	defer repoClient.Cleanup()
 
 	if err := repoClient.EnsurePortForward(); err != nil {
-		return nil, nil, time.Since(startTime), fmt.Errorf("failed to set up port forward to repo server: %w", err)
+		return nil, nil, nil, time.Since(startTime), fmt.Errorf("failed to set up port forward to repo server: %w", err)
 	}
 
 	allApps := append(baseApps, targetApps...)
@@ -124,7 +125,10 @@ func RenderApplicationsFromBothBranches(
 
 	// ── Worker pool ──────────────────────────────────────────────────────────
 
+	// src is carried alongside the rendered result so a failed render can still
+	// populate a Warning with the original app's name/path/branch.
 	type result struct {
+		src argoapplication.ArgoResource
 		app extract.ExtractedApp
 		err error
 	}
@@ -168,7 +172,7 @@ func RenderApplicationsFromBothBranches(
 			defer func() { <-sem }()
 
 			if remainingTime() <= 0 {
-				results <- result{err: fmt.Errorf("timeout reached before starting to render application: %s", app.GetLongName())}
+				results <- result{src: app, err: fmt.Errorf("timeout reached before starting to render application: %s", app.GetLongName())}
 				return
 			}
 
@@ -177,12 +181,12 @@ func RenderApplicationsFromBothBranches(
 
 			manifests, err := renderApp(ctx, repoClient, app, branchFolderByType, namespacedScopedResources, creds, prRepo)
 			if err != nil {
-				results <- result{err: fmt.Errorf("failed to render app %s: %w", app.GetLongName(), err)}
+				results <- result{src: app, err: fmt.Errorf("failed to render app %s: %w", app.GetLongName(), err)}
 				return
 			}
 
 			renderedApps.Add(1)
-			results <- result{app: extract.CreateExtractedApp(app.Id, app.Name, app.FileName, manifests, app.Branch)}
+			results <- result{src: app, app: extract.CreateExtractedApp(app.Id, app.Name, app.FileName, manifests, app.Branch)}
 		}(app)
 	}
 
@@ -190,11 +194,23 @@ func RenderApplicationsFromBothBranches(
 
 	extractedBaseApps := make([]extract.ExtractedApp, 0, len(baseApps))
 	extractedTargetApps := make([]extract.ExtractedApp, 0, len(targetApps))
+	var warnings []extract.Warning
 	var firstError error
 
 	for range len(allApps) {
 		r := <-results
 		if r.err != nil {
+			if renderErrorsAsWarnings {
+				warnings = append(warnings, extract.Warning{
+					AppId:      r.src.Id,
+					AppName:    r.src.Name,
+					SourcePath: r.src.FileName,
+					Branch:     r.src.Branch,
+					Message:    r.err.Error(),
+				})
+				log.Warn().Err(r.err).Str("App", r.src.GetLongName()).Msg("⚠️ Treating application render failure as warning")
+				continue
+			}
 			if firstError == nil {
 				firstError = r.err
 			}
@@ -216,7 +232,7 @@ func RenderApplicationsFromBothBranches(
 	close(progressDone)
 
 	if firstError != nil {
-		return nil, nil, time.Since(startTime), firstError
+		return nil, nil, warnings, time.Since(startTime), firstError
 	}
 
 	duration := time.Since(startTime)
@@ -225,7 +241,7 @@ func RenderApplicationsFromBothBranches(
 	log.Info().Msgf("🤖 Got %d resources from %s-branch and %d from %s-branch via repo server",
 		len(extractedBaseApps), git.Base, len(extractedTargetApps), git.Target)
 
-	return extractedBaseApps, extractedTargetApps, time.Since(startTime), nil
+	return extractedBaseApps, extractedTargetApps, warnings, time.Since(startTime), nil
 }
 
 // renderApp packages a single application's source directory and streams it to

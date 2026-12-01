@@ -314,6 +314,7 @@ func run(cfg *Config) error {
 	selectionInfo := diff.ConvertArgoSelectionToSelectionInfo(baseApps, targetApps)
 
 	var baseManifests, targetManifests []extract.ExtractedApp
+	var extractWarnings []extract.Warning
 	var extractDuration time.Duration
 
 	if cfg.RenderMethod == RenderMethodRepoServerAPI {
@@ -321,7 +322,7 @@ func run(cfg *Config) error {
 		// Extract resources by streaming source files directly to the Argo CD repo server via gRPC.
 		// This bypasses the cluster reconciliation loop used by extract.RenderApplicationsFromBothBranches.
 		if cfg.TraverseAppOfApps {
-			baseManifests, targetManifests, extractDuration, err = reposerverextract.RenderApplicationsFromBothBranchesWithAppOfApps(
+			baseManifests, targetManifests, extractWarnings, extractDuration, err = reposerverextract.RenderApplicationsFromBothBranchesWithAppOfApps(
 				argocd,
 				baseBranch,
 				targetBranch,
@@ -332,9 +333,10 @@ func run(cfg *Config) error {
 				cfg.Repo,
 				appSelectionOptions,
 				tempFolder,
+				cfg.RenderErrorsAsWarnings,
 			)
 		} else {
-			baseManifests, targetManifests, extractDuration, err = reposerverextract.RenderApplicationsFromBothBranches(
+			baseManifests, targetManifests, extractWarnings, extractDuration, err = reposerverextract.RenderApplicationsFromBothBranches(
 				argocd,
 				baseBranch,
 				targetBranch,
@@ -343,12 +345,13 @@ func run(cfg *Config) error {
 				baseApps.SelectedApps,
 				targetApps.SelectedApps,
 				cfg.Repo,
+				cfg.RenderErrorsAsWarnings,
 			)
 		}
 	} else {
 		// Extract resources from the cluster based on each branch, passing the manifests directly
 		deleteAfterProcessing := !cfg.CreateCluster
-		baseManifests, targetManifests, extractDuration, err = extract.RenderApplicationsFromBothBranches(
+		baseManifests, targetManifests, extractWarnings, extractDuration, err = extract.RenderApplicationsFromBothBranches(
 			argocd,
 			cfg.Timeout,
 			cfg.Concurrency,
@@ -356,11 +359,15 @@ func run(cfg *Config) error {
 			targetApps.SelectedApps,
 			uniqueID,
 			deleteAfterProcessing,
+			cfg.RenderErrorsAsWarnings,
 		)
 	}
 	if err != nil {
 		log.Error().Msg("❌ Failed to extract resources")
 		return err
+	}
+	if len(extractWarnings) > 0 {
+		log.Warn().Msgf("⚠️ %d application(s) failed to render; included as warnings in the diff output", len(extractWarnings))
 	}
 
 	// Create info box for storing run time information
@@ -400,6 +407,7 @@ func run(cfg *Config) error {
 		selectionInfo,
 		cfg.ArgocdUIURL,
 		cfg.IgnoreResourceRules,
+		extractWarnings,
 	)
 	if err != nil {
 		log.Error().Msg("❌ Failed to generate diff")

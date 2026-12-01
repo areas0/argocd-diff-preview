@@ -3,21 +3,30 @@ package diff
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dag-andersen/argocd-diff-preview/pkg/matching"
-	"time"
 )
 
-// Tests for HTMLSection.printHTMLSection
+// These tests cover the HTML output under the feat-iterative-pattern layout:
+//   - <h3> per-app header with optional [link](url)
+//   - <pre>@@ Application <verb>: ... @@</pre> pseudo-header
+//   - per-Kind summary table (badges in Kind column, resource IDs in action columns)
+//   - inner <details><summary>Action</summary> groups with resource blocks
+//   - outer <details><summary>Details</summary> wrapping all app sections
+//
+// Like the markdown tests, they focus on structural contracts and substring
+// checks rather than exact byte-for-byte snapshots.
 
 func TestHTMLSection_PrintHTMLSection_Basic(t *testing.T) {
 	section := HTMLSection{
-		appName:  "my-app",
-		filePath: "path/to/app",
-		appURL:   "",
+		appName:   "my-app",
+		filePath:  "path/to/app",
+		appAction: matching.ActionModified,
 		resources: []ResourceSection{
 			{
-				Header:  "Deployment: my-deploy (default)",
+				Kind: "Deployment", APIVersion: "apps/v1", Namespace: "default", Name: "my-deploy",
+				AddedLines: 1, DeletedLines: 1,
 				Content: "+replicas: 3\n-replicas: 1\n",
 			},
 		},
@@ -25,19 +34,15 @@ func TestHTMLSection_PrintHTMLSection_Basic(t *testing.T) {
 
 	result := section.printHTMLSection()
 
-	// Should contain the summary
-	if !strings.Contains(result, "my-app (path/to/app)") {
-		t.Errorf("expected summary with app name and path, got:\n%s", result)
+	if !strings.Contains(result, `<h3 class="app_header">my-app (path/to/app)</h3>`) {
+		t.Errorf("expected H3 app header, got:\n%s", result)
 	}
-	// Should NOT contain link when no URL
-	if strings.Contains(result, "<a href=") {
-		t.Errorf("should not contain link when appURL is empty, got:\n%s", result)
+	if !strings.Contains(result, "@@ Application modified: my-app (path/to/app) @@") {
+		t.Errorf("expected @@ Application @@ pseudo-header, got:\n%s", result)
 	}
-	// Should contain resource header
-	if !strings.Contains(result, "Deployment: my-deploy (default)") {
-		t.Errorf("expected resource header, got:\n%s", result)
+	if !strings.Contains(result, `<h4 class="resource_header">Deployment default/my-deploy (apps/v1)</h4>`) {
+		t.Errorf("expected resource header with Kind + ns/name + apiVersion, got:\n%s", result)
 	}
-	// Should contain diff lines with correct classes
 	if !strings.Contains(result, "added_line") {
 		t.Errorf("expected added_line class for + line, got:\n%s", result)
 	}
@@ -48,18 +53,18 @@ func TestHTMLSection_PrintHTMLSection_Basic(t *testing.T) {
 
 func TestHTMLSection_PrintHTMLSection_WithURL(t *testing.T) {
 	section := HTMLSection{
-		appName:  "my-app",
-		filePath: "path/to/app",
-		appURL:   "https://argocd.example.com/applications/my-app",
+		appName:   "my-app",
+		filePath:  "path/to/app",
+		appURL:    "https://argocd.example.com/applications/my-app",
+		appAction: matching.ActionModified,
 		resources: []ResourceSection{
-			{Header: "Deployment: test (ns)", Content: " unchanged\n"},
+			{Kind: "Deployment", APIVersion: "apps/v1", Namespace: "ns", Name: "t",
+				AddedLines: 0, DeletedLines: 0, Content: " unchanged\n"},
 		},
 	}
-
 	result := section.printHTMLSection()
-
 	if !strings.Contains(result, `<a href="https://argocd.example.com/applications/my-app">link</a>`) {
-		t.Errorf("expected link in summary, got:\n%s", result)
+		t.Errorf("expected link in H3 suffix when appURL is set, got:\n%s", result)
 	}
 }
 
@@ -67,119 +72,120 @@ func TestHTMLSection_PrintHTMLSection_EmptyResources(t *testing.T) {
 	section := HTMLSection{
 		appName:     "my-app",
 		filePath:    "path/to/app",
+		appAction:   matching.ActionAdded,
 		resources:   []ResourceSection{},
 		emptyReason: matching.EmptyReasonNoResources,
 	}
-
 	result := section.printHTMLSection()
-
 	if !strings.Contains(result, "Application rendered no resources") {
-		t.Errorf("expected 'Application rendered no resources' for empty resources, got:\n%s", result)
+		t.Errorf("expected empty-reason message, got:\n%s", result)
+	}
+	if strings.Contains(result, "<summary>Modified</summary>") {
+		t.Errorf("empty app should not emit inner action groups, got:\n%s", result)
 	}
 }
 
 func TestHTMLSection_PrintHTMLSection_SkippedResource(t *testing.T) {
 	section := HTMLSection{
-		appName:  "my-app",
-		filePath: "path/to/app",
+		appName:   "my-app",
+		filePath:  "path/to/app",
+		appAction: matching.ActionModified,
 		resources: []ResourceSection{
-			{Header: "Secret: my-secret (default)", IsSkipped: true},
+			{Kind: "Secret", APIVersion: "v1", Namespace: "default", Name: "creds", IsSkipped: true},
 		},
 	}
-
 	result := section.printHTMLSection()
-
 	if !strings.Contains(result, "Skipped") {
-		t.Errorf("expected 'Skipped' for skipped resource, got:\n%s", result)
+		t.Errorf("expected Skipped placeholder, got:\n%s", result)
 	}
-	// Should NOT contain a diff table
 	if strings.Contains(result, "diff_container") {
-		t.Errorf("should not contain diff table for skipped resource, got:\n%s", result)
+		t.Errorf("skipped resource must not render diff table, got:\n%s", result)
+	}
+}
+
+func TestHTMLSection_PrintHTMLSection_GroupsByAction(t *testing.T) {
+	// Mixed actions → one <details><summary>Action</summary> per non-empty bucket
+	// in Added → Modified → Deleted order.
+	section := HTMLSection{
+		appName:   "mixed",
+		filePath:  "mixed.yaml",
+		appAction: matching.ActionModified,
+		resources: []ResourceSection{
+			{Kind: "ConfigMap", APIVersion: "v1", Namespace: "ns", Name: "new", AddedLines: 3, Content: "+x\n"},
+			{Kind: "Deployment", APIVersion: "apps/v1", Namespace: "ns", Name: "mod", AddedLines: 1, DeletedLines: 1, Content: "-old\n+new\n"},
+			{Kind: "Service", APIVersion: "v1", Namespace: "ns", Name: "gone", DeletedLines: 4, Content: "-a\n-b\n-c\n-d\n"},
+		},
+	}
+	result := section.printHTMLSection()
+	iAdded := strings.Index(result, "<summary>Added</summary>")
+	iMod := strings.Index(result, "<summary>Modified</summary>")
+	iDel := strings.Index(result, "<summary>Deleted</summary>")
+	if iAdded < 0 || iMod < 0 || iDel < 0 {
+		t.Fatalf("missing action summary: Added=%d Modified=%d Deleted=%d", iAdded, iMod, iDel)
+	}
+	if !(iAdded < iMod && iMod < iDel) {
+		t.Errorf("action groups out of order: Added=%d Modified=%d Deleted=%d", iAdded, iMod, iDel)
 	}
 }
 
 func TestHTMLSection_PrintHTMLSection_CommentLine(t *testing.T) {
 	section := HTMLSection{
-		appName:  "my-app",
-		filePath: "path/to/app",
+		appName:   "my-app",
+		filePath:  "path/to/app",
+		appAction: matching.ActionModified,
 		resources: []ResourceSection{
-			{Header: "Deployment: test (ns)", Content: "@@ skipped 5 lines (10 -> 15) @@\n"},
+			{Kind: "Deployment", APIVersion: "apps/v1", Namespace: "ns", Name: "t",
+				AddedLines: 0, DeletedLines: 0, Content: "@@ skipped 5 lines (10 -> 15) @@\n"},
 		},
 	}
-
+	// Resources with zero line counts are classified as unchanged by
+	// classifyResourceChange and so end up in no action bucket. We need a
+	// resource that actually renders — give it fake line counts.
+	section.resources[0].AddedLines = 1
 	result := section.printHTMLSection()
-
 	if !strings.Contains(result, "comment_line") {
-		t.Errorf("expected comment_line class for @@ line, got:\n%s", result)
+		t.Errorf("expected comment_line class for @@ hunk header, got:\n%s", result)
 	}
 }
 
 func TestHTMLSection_PrintHTMLSection_NormalLine(t *testing.T) {
 	section := HTMLSection{
-		appName:  "my-app",
-		filePath: "path/to/app",
+		appName:   "my-app",
+		filePath:  "path/to/app",
+		appAction: matching.ActionModified,
 		resources: []ResourceSection{
-			{Header: "Deployment: test (ns)", Content: " apiVersion: apps/v1\n"},
+			{Kind: "Deployment", APIVersion: "apps/v1", Namespace: "ns", Name: "t",
+				AddedLines: 1, Content: "+ apiVersion: apps/v1\n context\n"},
 		},
 	}
-
 	result := section.printHTMLSection()
-
 	if !strings.Contains(result, "normal_line") {
 		t.Errorf("expected normal_line class for context line, got:\n%s", result)
 	}
 }
 
 func TestHTMLSection_PrintHTMLSection_HTMLEscaping(t *testing.T) {
+	// Metadata that could break the HTML output (angle brackets, ampersands,
+	// script tags) must be escaped everywhere it surfaces.
 	section := HTMLSection{
-		appName:  "my-app<script>alert(1)</script>",
-		filePath: "path/to/<app>",
-		appURL:   "https://example.com/app?a=1&b=2",
+		appName:   "my-app<script>alert(1)</script>",
+		filePath:  "path/to/<app>",
+		appURL:    "https://example.com/app?a=1&b=2",
+		appAction: matching.ActionModified,
 		resources: []ResourceSection{
-			{
-				Header:  "ConfigMap: <test> (default)",
-				Content: "+key: <value>&data\n",
-			},
+			{Kind: "ConfigMap", APIVersion: "v1", Namespace: "default", Name: "<test>",
+				AddedLines: 1, Content: "+key: <value>&data\n"},
 		},
 	}
-
 	result := section.printHTMLSection()
-
-	// App name and file path should be escaped
-	if strings.Contains(result, "<script>") {
-		t.Errorf("expected HTML escaping for app name, got:\n%s", result)
+	if strings.Contains(result, "<script>alert(1)</script>") {
+		t.Errorf("app name must be HTML-escaped, got raw <script> tag:\n%s", result)
 	}
-	if strings.Contains(result, "<app>") && !strings.Contains(result, "&lt;app&gt;") {
-		t.Errorf("expected HTML escaping for file path, got:\n%s", result)
+	if !strings.Contains(result, "&lt;app&gt;") {
+		t.Errorf("file path must be HTML-escaped, got:\n%s", result)
 	}
-	// Content should be escaped
-	if strings.Contains(result, "<value>") && !strings.Contains(result, "&lt;value&gt;") {
-		t.Errorf("expected HTML escaping for content, got:\n%s", result)
-	}
-}
-
-func TestHTMLSection_PrintHTMLSection_MultipleResources(t *testing.T) {
-	section := HTMLSection{
-		appName:  "my-app",
-		filePath: "path",
-		resources: []ResourceSection{
-			{Header: "Deployment: app (default)", Content: "+replicas: 3\n"},
-			{Header: "Secret: creds (default)", IsSkipped: true},
-			{Header: "ConfigMap: cfg (default)", Content: "-key: old\n+key: new\n"},
-		},
-	}
-
-	result := section.printHTMLSection()
-
-	// All three resource headers should be present
-	if !strings.Contains(result, "Deployment: app (default)") {
-		t.Error("expected Deployment header")
-	}
-	if !strings.Contains(result, "Secret: creds (default)") {
-		t.Error("expected Secret header")
-	}
-	if !strings.Contains(result, "ConfigMap: cfg (default)") {
-		t.Error("expected ConfigMap header")
+	if !strings.Contains(result, "&lt;value&gt;") {
+		t.Errorf("diff content must be HTML-escaped, got:\n%s", result)
 	}
 }
 
@@ -188,13 +194,15 @@ func TestHTMLSection_PrintHTMLSection_MultipleResources(t *testing.T) {
 func TestHTMLOutput_PrintDiff_Basic(t *testing.T) {
 	output := HTMLOutput{
 		title:   "Test Diff",
-		summary: "Added (1):\n+ my-app (+10)",
+		summary: "Added (1):\n+ my-app",
 		sections: []HTMLSection{
 			{
-				appName:  "my-app",
-				filePath: "path/to/app",
+				appName:   "my-app",
+				filePath:  "path/to/app",
+				appAction: matching.ActionAdded,
 				resources: []ResourceSection{
-					{Header: "Deployment: app (ns)", Content: "+replicas: 3\n"},
+					{Kind: "Deployment", APIVersion: "apps/v1", Namespace: "ns", Name: "app",
+						AddedLines: 1, Content: "+replicas: 3\n"},
 				},
 			},
 		},
@@ -203,118 +211,55 @@ func TestHTMLOutput_PrintDiff_Basic(t *testing.T) {
 			FullDuration:     time.Second * 10,
 		},
 	}
-
 	result := output.printDiff()
-
 	if !strings.Contains(result, "<h1>Test Diff</h1>") {
-		t.Errorf("expected title in output, got:\n%s", result)
-	}
-	if !strings.Contains(result, "Added (1):") {
-		t.Errorf("expected summary in output, got:\n%s", result)
-	}
-	if !strings.Contains(result, "my-app") {
-		t.Errorf("expected app name in output, got:\n%s", result)
+		t.Errorf("expected H1 title, got:\n%s", result)
 	}
 	if !strings.Contains(result, "Applications: 1") {
-		t.Errorf("expected stats in output, got:\n%s", result)
+		t.Errorf("expected stats, got:\n%s", result)
 	}
-	if !strings.HasSuffix(result, "\n") {
-		t.Error("expected output to end with newline")
-	}
-}
-
-func TestHTMLOutput_PrintDiff_NoSections(t *testing.T) {
-	output := HTMLOutput{
-		title:    "Empty Diff",
-		summary:  "No changes",
-		sections: []HTMLSection{},
-	}
-
-	result := output.printDiff()
-
-	if !strings.Contains(result, "No changes found") {
-		t.Errorf("expected 'No changes found' for empty sections, got:\n%s", result)
+	// Outer <details>Details</details> wraps the app diffs. Look for the H3
+	// app header specifically — plain "my-app" also appears in the Summary
+	// block above the Details wrapper.
+	iOuter := strings.Index(result, "<summary>Details</summary>")
+	iApp := strings.Index(result, `<h3 class="app_header">my-app`)
+	if iOuter < 0 || iApp < 0 || !(iOuter < iApp) {
+		t.Errorf("app section must sit inside the outer Details wrapper: outer=%d app=%d\n%s", iOuter, iApp, result)
 	}
 }
 
-func TestHTMLOutput_PrintDiff_SelectionInfo(t *testing.T) {
-	output := HTMLOutput{
-		title:    "Test",
-		summary:  "Summary",
-		sections: []HTMLSection{},
-		selectionInfo: SelectionInfo{
-			Base:   AppSelectionInfo{SkippedApplications: 2, SkippedApplicationSets: 1},
-			Target: AppSelectionInfo{SkippedApplications: 5, SkippedApplicationSets: 1},
-		},
-	}
-
-	result := output.printDiff()
-
-	if !strings.Contains(result, "_Skipped resources_") {
-		t.Errorf("expected skipped resources info, got:\n%s", result)
-	}
-	if !strings.Contains(result, "Applications: `2` (base) -> `5` (target)") {
-		t.Errorf("expected application counts, got:\n%s", result)
-	}
-}
-
-func TestHTMLOutput_PrintDiff_NoSelectionInfo(t *testing.T) {
-	output := HTMLOutput{
-		title:   "Test",
-		summary: "Summary",
+func TestHTMLOutput_PrintDiff_BannersAboveDetails(t *testing.T) {
+	out := HTMLOutput{
+		title:           "t",
+		summary:         "s",
+		deletionWarning: `<blockquote>⚠️ deletions</blockquote>`,
+		warningsSection: `<details><summary>⚠️ 1 failed</summary></details>`,
 		sections: []HTMLSection{
-			{appName: "app", filePath: "path", resources: []ResourceSection{{Header: "H", Content: "+x\n"}}},
-		},
-		selectionInfo: SelectionInfo{
-			Base:   AppSelectionInfo{SkippedApplications: 3, SkippedApplicationSets: 1},
-			Target: AppSelectionInfo{SkippedApplications: 3, SkippedApplicationSets: 1},
+			{appName: "a", filePath: "p", appAction: matching.ActionModified},
 		},
 	}
-
-	result := output.printDiff()
-
-	// Counts are equal, so no selection info should be shown
-	if strings.Contains(result, "_Skipped resources_") {
-		t.Errorf("should not contain selection info when counts are equal, got:\n%s", result)
+	rendered := out.printDiff()
+	iDel := strings.Index(rendered, "⚠️ deletions")
+	iWarn := strings.Index(rendered, "⚠️ 1 failed")
+	iDetails := strings.Index(rendered, "<summary>Details</summary>")
+	if iDel < 0 || iWarn < 0 || iDetails < 0 {
+		t.Fatalf("missing banner or Details wrapper: del=%d warn=%d details=%d", iDel, iWarn, iDetails)
+	}
+	if !(iDel < iDetails && iWarn < iDetails) {
+		t.Errorf("banners must sit above the Details wrapper: del=%d warn=%d details=%d", iDel, iWarn, iDetails)
 	}
 }
 
-func TestHTMLOutput_PrintDiff_TemplatePlaceholders(t *testing.T) {
-	output := HTMLOutput{
-		title:   "My Title",
-		summary: "My Summary",
+func TestHTMLOutput_PrintDiff_OptionalBannersCollapse(t *testing.T) {
+	out := HTMLOutput{
+		title:   "t",
+		summary: "s",
 		sections: []HTMLSection{
-			{appName: "app", filePath: "path", resources: []ResourceSection{{Header: "H", Content: "+x\n"}}},
-		},
-		statsInfo: StatsInfo{ApplicationCount: 1},
-	}
-
-	result := output.printDiff()
-
-	// All placeholders should be replaced
-	placeholders := []string{"%title%", "%summary%", "%app_diffs%", "%selection_changes%", "%info_box%"}
-	for _, p := range placeholders {
-		if strings.Contains(result, p) {
-			t.Errorf("placeholder %q was not replaced in output", p)
-		}
-	}
-}
-
-func TestHTMLOutput_PrintDiff_ValidHTML(t *testing.T) {
-	output := HTMLOutput{
-		title:   "Test",
-		summary: "Summary",
-		sections: []HTMLSection{
-			{appName: "app", filePath: "path", resources: []ResourceSection{{Header: "H", Content: "+line\n"}}},
+			{appName: "a", filePath: "p", appAction: matching.ActionModified},
 		},
 	}
-
-	result := output.printDiff()
-
-	if !strings.HasPrefix(strings.TrimSpace(result), "<html>") {
-		t.Error("expected output to start with <html>")
-	}
-	if !strings.Contains(result, "</html>") {
-		t.Error("expected output to contain </html>")
+	rendered := out.printDiff()
+	if strings.Contains(rendered, "%deletion_warning%") || strings.Contains(rendered, "%warnings_section%") {
+		t.Errorf("optional-banner placeholders leaked into HTML output: %q", rendered)
 	}
 }

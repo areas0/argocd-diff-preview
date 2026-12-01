@@ -15,16 +15,18 @@ import (
 
 // ResourceDiff represents the diff output for a single resource within an application
 type ResourceDiff struct {
-	Kind         string
-	OldKind      string // empty if unchanged or added/deleted
-	Name         string
-	OldName      string // empty if unchanged or added/deleted
-	Namespace    string
-	OldNamespace string // empty if unchanged or added/deleted
-	Content      string // diff text (with +/-/space prefixes)
-	AddedLines   int
-	DeletedLines int
-	IsSkipped    bool // true if resource matched an ignore rule
+	Kind           string
+	OldKind        string // empty if unchanged or added/deleted
+	APIVersion     string // e.g. "apps/v1", "argoproj.io/v1alpha1"
+	OldAPIVersion  string // empty if unchanged, or when APIVersion did not change
+	Name           string
+	OldName        string // empty if unchanged or added/deleted
+	Namespace      string
+	OldNamespace   string // empty if unchanged or added/deleted
+	Content        string // diff text (with +/-/space prefixes)
+	AddedLines     int
+	DeletedLines   int
+	IsSkipped      bool // true if resource matched an ignore rule
 }
 
 // Header returns a display header for the resource.
@@ -314,9 +316,10 @@ func buildResourceDiffs(
 	for _, rp := range sortedResources {
 		ref := getResourceRef(&rp)
 
-		var oldKind, oldName, oldNamespace string
+		var oldKind, oldAPIVersion, oldName, oldNamespace string
 		if rp.Base != nil && rp.Target != nil {
 			oldKind = rp.Base.GetKind()
+			oldAPIVersion = rp.Base.GetAPIVersion()
 			oldName = rp.Base.GetName()
 			oldNamespace = rp.Base.GetNamespace()
 		}
@@ -325,13 +328,15 @@ func buildResourceDiffs(
 		// If so, emit a skipped resource entry instead of the full diff.
 		if len(ignoreResourceRules) > 0 && resourceMatchesIgnoreRules(&rp, ignoreResourceRules) {
 			result = append(result, ResourceDiff{
-				Kind:         ref.kind,
-				OldKind:      oldKind,
-				Name:         ref.name,
-				OldName:      oldName,
-				Namespace:    ref.namespace,
-				OldNamespace: oldNamespace,
-				IsSkipped:    true,
+				Kind:          ref.kind,
+				OldKind:       oldKind,
+				APIVersion:    ref.apiVersion,
+				OldAPIVersion: oldAPIVersion,
+				Name:          ref.name,
+				OldName:       oldName,
+				Namespace:     ref.namespace,
+				OldNamespace:  oldNamespace,
+				IsSkipped:     true,
 			})
 			continue
 		}
@@ -344,15 +349,17 @@ func buildResourceDiffs(
 
 		if diffResult.Content != "" {
 			result = append(result, ResourceDiff{
-				Kind:         ref.kind,
-				OldKind:      oldKind,
-				Name:         ref.name,
-				OldName:      oldName,
-				Namespace:    ref.namespace,
-				OldNamespace: oldNamespace,
-				Content:      diffResult.Content,
-				AddedLines:   diffResult.AddedLines,
-				DeletedLines: diffResult.DeletedLines,
+				Kind:          ref.kind,
+				OldKind:       oldKind,
+				APIVersion:    ref.apiVersion,
+				OldAPIVersion: oldAPIVersion,
+				Name:          ref.name,
+				OldName:       oldName,
+				Namespace:     ref.namespace,
+				OldNamespace:  oldNamespace,
+				Content:       diffResult.Content,
+				AddedLines:    diffResult.AddedLines,
+				DeletedLines:  diffResult.DeletedLines,
 			})
 			totalAdded += diffResult.AddedLines
 			totalDeleted += diffResult.DeletedLines

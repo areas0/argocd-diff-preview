@@ -12,6 +12,13 @@ applicationSet:
 configs:
   params:
     hydrator.enabled: "false"
+    # Bumped for Padoa: large helm charts in medical-stack need long render times.
+    # Stock defaults (60s git, 60s repo-server) caused recurrent timeouts on the
+    # medical-stack umbrella chart. Numbers match the old feat-iterative-pattern
+    # branch that the Padoa CI ran against successfully.
+    reposerver.git.request.timeout: "1000s"
+    controller.repo.server.timeout.seconds: "1000"
+    server.repo.server.timeout.seconds: "1000"
 # Readiness probe settings have been adjusted to start checks immediately (initialDelaySeconds: 0)
 # The failureThreshold is increased to ensure the total time before a pod is marked unhealthy remains similar to the default
 # This default duration is calculated using the original values from values.yaml for (initialDelaySeconds + failureThreshold * periodSeconds)
@@ -29,6 +36,14 @@ repoServer:
     successThreshold: 1
     timeoutSeconds: 1
     failureThreshold: 40
+  # Bumped for Padoa: large helm charts can exceed the default 90s subprocess
+  # timeout during `helm template`. Fatal timeout must be greater than the
+  # regular timeout so the repo server's exec wrapper can escalate cleanly.
+  env:
+    - name: ARGOCD_EXEC_TIMEOUT
+      value: "1000s"
+    - name: ARGOCD_EXEC_FATAL_TIMEOUT
+      value: "1100s"
 controller:
   readinessProbe:
     initialDelaySeconds: 0

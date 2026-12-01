@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,6 +46,11 @@ type workItem struct {
 // renderResult captures a single rendered application together with any child
 // Application resources that were discovered in its manifests.
 type renderResult struct {
+	// src is the source ArgoResource that was rendered (or attempted). We keep
+	// it so a failed render can still be turned into a Warning with accurate
+	// name/path/branch fields when renderErrorsAsWarnings is enabled.
+	src argoapplication.ArgoResource
+
 	// extracted is the ExtractedApp for the rendered application. Its
 	// Manifests slice already has Application resources stripped out.
 	extracted extract.ExtractedApp
@@ -109,6 +115,75 @@ func specHashOf(yaml *unstructured.Unstructured) string {
 	return fmt.Sprintf("%x", sum[:8]) // 16 hex chars - enough for deduplication
 }
 
+// appHasPRRepoSource reports whether any of the app's sources point at the PR
+// repo. It inspects both spec.source.repoURL (single-source) and every entry
+// of spec.sources[*].repoURL (multi-source). Callers use it to decide whether
+// a child app is safe to skip under lazy rendering: only apps whose sources
+// are fully external to the PR repo are ever skipped.
+//
+// An empty prRepo short-circuits to false so the caller never accidentally
+// classifies every app as "depends on the PR repo".
+func appHasPRRepoSource(yaml *unstructured.Unstructured, prRepo string) bool {
+	if yaml == nil || prRepo == "" {
+		return false
+	}
+	if url, found, _ := unstructured.NestedString(yaml.Object, "spec", "source", "repoURL"); found && url != "" {
+		if repoURLContains(url, prRepo) {
+			return true
+		}
+	}
+	// Multi-source apps: spec.sources is a list of maps, so NestedString with a
+	// numeric path element does not work (it returns an accessor error). Walk
+	// the slice and check each repoURL explicitly.
+	if sources, found, _ := unstructured.NestedSlice(yaml.Object, "spec", "sources"); found {
+		for _, raw := range sources {
+			m, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			url, _ := m["repoURL"].(string)
+			if url != "" && repoURLContains(url, prRepo) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// shouldSkipLazy decides whether a cross-branch pair of child apps can be
+// skipped during app-of-apps traversal. Skip requires both:
+//
+//  1. Identical spec hashes on both branches — the child Application CRD
+//     produced by live-apps is the same, so the rendered output can only
+//     differ if one of its sources varies.
+//  2. No source references the PR repo — if any source does, the live-apps
+//     contents referenced through that source may have changed even when
+//     the CRD itself is byte-identical.
+//
+// When either side is nil (one branch missing), we do not skip: the flush
+// path renders added/deleted apps explicitly so reviewers see them.
+func shouldSkipLazy(base, target *unstructured.Unstructured, prRepo string) bool {
+	if base == nil || target == nil {
+		return false
+	}
+	if specHashOf(base) != specHashOf(target) {
+		return false
+	}
+	// Specs match means sources match, so checking one side is sufficient.
+	return !appHasPRRepoSource(base, prRepo)
+}
+
+// pairKey is the buffer key used to pair a child app across branches during
+// lazy rendering. Namespace, name, and depth uniquely identify a "slot" in
+// the app-of-apps tree, so the same logical app on base and target ends up
+// under the same key.
+func pairKey(yaml *unstructured.Unstructured, depth int) string {
+	if yaml == nil {
+		return "\x00\x00" + strconv.Itoa(depth)
+	}
+	return yaml.GetNamespace() + "\x00" + yaml.GetName() + "\x00" + strconv.Itoa(depth)
+}
+
 // RenderApplicationsFromBothBranchesWithAppOfApps is like
 // RenderApplicationsFromBothBranches but additionally discovers and renders
 // child Applications found in rendered manifests (the app-of-apps pattern).
@@ -136,7 +211,8 @@ func RenderApplicationsFromBothBranchesWithAppOfApps(
 	prRepo string,
 	appSelectionOptions argoapplication.ApplicationSelectionOptions,
 	tempFolder string,
-) ([]extract.ExtractedApp, []extract.ExtractedApp, time.Duration, error) {
+	renderErrorsAsWarnings bool,
+) ([]extract.ExtractedApp, []extract.ExtractedApp, []extract.Warning, time.Duration, error) {
 	startTime := time.Now()
 
 	branchFolderByType := map[git.BranchType]string{
@@ -153,16 +229,16 @@ func RenderApplicationsFromBothBranchesWithAppOfApps(
 		len(baseApps), len(targetApps))
 
 	if err := extract.VerifyNoApplicationSets(baseApps); err != nil {
-		return nil, nil, time.Since(startTime), err
+		return nil, nil, nil, time.Since(startTime), err
 	}
 
 	if err := extract.VerifyNoApplicationSets(targetApps); err != nil {
-		return nil, nil, time.Since(startTime), err
+		return nil, nil, nil, time.Since(startTime), err
 	}
 
 	namespacedScopedResources, err := argocd.K8sClient.GetListOfNamespacedScopedResources()
 	if err != nil {
-		return nil, nil, time.Since(startTime), fmt.Errorf("failed to get list of namespaced scoped resources: %w", err)
+		return nil, nil, nil, time.Since(startTime), fmt.Errorf("failed to get list of namespaced scoped resources: %w", err)
 	}
 
 	// Collect all unique repository URLs referenced by the Applications so that
@@ -175,7 +251,7 @@ func RenderApplicationsFromBothBranchesWithAppOfApps(
 	// ArgoCD app controller does in controller/state.go before calling the repo server.
 	creds, err := FetchRepoCreds(context.Background(), argocd.K8sClient, argocd.Namespace, appRepoURLs)
 	if err != nil {
-		return nil, nil, time.Since(startTime), fmt.Errorf("failed to fetch repository credentials: %w", err)
+		return nil, nil, nil, time.Since(startTime), fmt.Errorf("failed to fetch repository credentials: %w", err)
 	}
 
 	// Create a single repo server client shared across all goroutines.
@@ -184,7 +260,7 @@ func RenderApplicationsFromBothBranchesWithAppOfApps(
 	defer repoClient.Cleanup()
 
 	if err := repoClient.EnsurePortForward(); err != nil {
-		return nil, nil, time.Since(startTime), fmt.Errorf("failed to set up port forward to repo server: %w", err)
+		return nil, nil, nil, time.Since(startTime), fmt.Errorf("failed to set up port forward to repo server: %w", err)
 	}
 
 	log.Info().Msgf("🤖 Rendering Applications via repo server with app-of-apps traversal (timeout in %d seconds)", timeout)
@@ -202,6 +278,7 @@ func RenderApplicationsFromBothBranchesWithAppOfApps(
 	var (
 		extractedBaseApps   []extract.ExtractedApp
 		extractedTargetApps []extract.ExtractedApp
+		warnings            []extract.Warning
 		renderedApps        atomic.Int32
 		pending             atomic.Int32
 		firstError          error
@@ -252,21 +329,29 @@ func RenderApplicationsFromBothBranchesWithAppOfApps(
 	}()
 
 	// ── Lazy rendering: skip unchanged child apps ────────────────────────
-	// Child apps whose source repo is NOT the PR repo and whose spec is
-	// identical on both branches cannot have different rendered output.
-	// We buffer discovered children by name; once both branches are seen,
-	// we compare specs and skip rendering if they match.
-	// Children referencing the PR repo are always rendered because their
-	// values files may have changed even if the Application CRD is identical.
+	// Children whose spec is identical on both branches AND whose sources do
+	// not reference the PR repo cannot produce different rendered output, so
+	// they are paired across branches and skipped. Children that reference
+	// the PR repo (as a single source or any entry of a multi-source app)
+	// are always rendered because the files live-apps feeds them may have
+	// changed even when the Application CRD itself is byte-identical.
+	//
+	// Pairing applies at every depth, not just the depth-1 children of seed
+	// apps: if a depth-1 parent renders on both branches and produces two
+	// grandchildren whose specs match and whose sources are external, the
+	// grandchildren are also skipped.
+	//
+	// Two buffers (one per branch) eliminate the same-branch collision that
+	// could otherwise drop a buffered entry silently when two children share
+	// a (namespace, name, depth) tuple on the same branch.
 	var skippedChildren atomic.Int32
 
-	// childBuffer stores one branch's child app keyed by name, waiting for
-	// its counterpart. Only used for depth-0 children (from seed apps).
 	type bufferedChild struct {
 		app   argoapplication.ArgoResource
 		depth int
 	}
-	childBuffer := make(map[string]*bufferedChild) // key: child name
+	baseBuffer := make(map[string]*bufferedChild)
+	targetBuffer := make(map[string]*bufferedChild)
 
 	// enqueueChildren is the shared logic for enqueuing child apps from a result.
 	enqueueChildren := func(r renderResult) {
@@ -296,43 +381,47 @@ func RenderApplicationsFromBothBranchesWithAppOfApps(
 			}
 			visited[key] = true
 
-			// For depth-1 children (from seed apps), try to pair across
-			// branches and skip if spec is identical + source is external.
 			childDepth := r.depth + 1
-			if r.depth == 0 {
-				bufKey := child.Name
-				if prev, ok := childBuffer[bufKey]; ok {
-					// We have both branches — compare specs.
-					delete(childBuffer, bufKey)
-					prevHash := specHashOf(prev.app.Yaml)
-					curHash := specHashOf(child.Yaml)
-					sourceIsExternal := !repoURLContains(child.Yaml.GetAnnotations()["argocd-diff-preview/source-repo"], prRepo)
-					// Check source URL from the spec
-					sourceURL, _, _ := unstructured.NestedString(child.Yaml.Object, "spec", "source", "repoURL")
-					if sourceURL == "" {
-						sourceURL, _, _ = unstructured.NestedString(child.Yaml.Object, "spec", "sources", "0", "repoURL")
-					}
-					if sourceURL != "" {
-						sourceIsExternal = !repoURLContains(sourceURL, prRepo)
-					}
+			bufKey := pairKey(child.Yaml, childDepth)
 
-					if prevHash == curHash && sourceIsExternal {
-						skippedChildren.Add(2)
-						log.Debug().Str("App", child.Name).
-							Msg("⏭️  Skipping child app — identical spec on both branches, external repo")
-						continue
-					}
-					// Specs differ or source is PR repo — render both
-					enqueue(prev.app, prev.depth)
-					enqueue(child, childDepth)
-					continue
-				}
-				// First branch seen — buffer and wait for counterpart
-				childBuffer[bufKey] = &bufferedChild{app: child, depth: childDepth}
+			var ownBuffer, oppositeBuffer map[string]*bufferedChild
+			switch child.Branch {
+			case git.Base:
+				ownBuffer, oppositeBuffer = baseBuffer, targetBuffer
+			case git.Target:
+				ownBuffer, oppositeBuffer = targetBuffer, baseBuffer
+			default:
+				// Unknown branch type: render defensively rather than drop.
+				enqueue(child, childDepth)
 				continue
 			}
 
-			enqueue(child, childDepth)
+			if prev, ok := oppositeBuffer[bufKey]; ok {
+				delete(oppositeBuffer, bufKey)
+				if shouldSkipLazy(prev.app.Yaml, child.Yaml, prRepo) {
+					skippedChildren.Add(2)
+					log.Debug().Str("App", child.Name).Int("depth", childDepth).
+						Msg("⏭️  Skipping child app — identical spec on both branches, no PR-repo source")
+					continue
+				}
+				enqueue(prev.app, prev.depth)
+				enqueue(child, childDepth)
+				continue
+			}
+
+			// Same-branch collision on (namespace, name, depth) cannot happen in
+			// Kubernetes — two Applications cannot share a name within a
+			// namespace. If it ever does (e.g. a bug upstream), render both
+			// rather than drop the earlier one on the floor.
+			if prev, ok := ownBuffer[bufKey]; ok {
+				log.Warn().Str("App", child.Name).Int("depth", childDepth).
+					Msg("Same-branch duplicate child app buffered; rendering both")
+				delete(ownBuffer, bufKey)
+				enqueue(prev.app, prev.depth)
+				enqueue(child, childDepth)
+				continue
+			}
+			ownBuffer[bufKey] = &bufferedChild{app: child, depth: childDepth}
 		}
 		visitedMu.Unlock()
 	}
@@ -351,10 +440,21 @@ func RenderApplicationsFromBothBranchesWithAppOfApps(
 		defer close(collectorDone)
 		for r := range results {
 			if r.err != nil {
-				if firstError == nil {
-					firstError = r.err
+				if renderErrorsAsWarnings {
+					warnings = append(warnings, extract.Warning{
+						AppId:      r.src.Id,
+						AppName:    r.src.Name,
+						SourcePath: r.src.FileName,
+						Branch:     r.src.Branch,
+						Message:    r.err.Error(),
+					})
+					log.Warn().Err(r.err).Str("App", r.src.GetLongName()).Msg("⚠️ Treating application render failure as warning")
+				} else {
+					if firstError == nil {
+						firstError = r.err
+					}
+					log.Error().Err(r.err).Msg("❌ Failed to render application via repo server:")
 				}
-				log.Error().Err(r.err).Msg("❌ Failed to render application via repo server:")
 			} else {
 				switch r.extracted.Branch {
 				case git.Base:
@@ -375,10 +475,15 @@ func RenderApplicationsFromBothBranchesWithAppOfApps(
 			pending.Add(-1)
 			if pending.Load() == 0 {
 				// Flush any unpaired children (app only on one branch = added/deleted).
-				for name, buf := range childBuffer {
-					log.Debug().Str("App", name).Msg("Flushing unpaired child app — present on only one branch")
+				for key, buf := range baseBuffer {
+					log.Debug().Str("App", buf.app.Name).Int("depth", buf.depth).Msg("Flushing unpaired child app (base only)")
 					enqueue(buf.app, buf.depth)
-					delete(childBuffer, name)
+					delete(baseBuffer, key)
+				}
+				for key, buf := range targetBuffer {
+					log.Debug().Str("App", buf.app.Name).Int("depth", buf.depth).Msg("Flushing unpaired child app (target only)")
+					enqueue(buf.app, buf.depth)
+					delete(targetBuffer, key)
 				}
 				if pending.Load() == 0 {
 					close(work)
@@ -401,7 +506,7 @@ func RenderApplicationsFromBothBranchesWithAppOfApps(
 			defer func() { <-sem }()
 
 			if remainingTime() <= 0 {
-				results <- renderResult{err: fmt.Errorf("timeout reached before starting to render application: %s", item.app.GetLongName())}
+				results <- renderResult{src: item.app, depth: item.depth, err: fmt.Errorf("timeout reached before starting to render application: %s", item.app.GetLongName())}
 				return
 			}
 
@@ -410,12 +515,13 @@ func RenderApplicationsFromBothBranchesWithAppOfApps(
 
 			manifests, childApps, err := renderAppWithChildDiscovery(ctx, repoClient, argocd, item.app, branchFolderByType, branchByType, namespacedScopedResources, creds, prRepo, argocd.Namespace, tempFolder, item.depth)
 			if err != nil {
-				results <- renderResult{err: fmt.Errorf("failed to render app %s: %w", item.app.GetLongName(), err)}
+				results <- renderResult{src: item.app, depth: item.depth, err: fmt.Errorf("failed to render app %s: %w", item.app.GetLongName(), err)}
 				return
 			}
 
 			renderedApps.Add(1)
 			results <- renderResult{
+				src:       item.app,
 				extracted: extract.CreateExtractedApp(item.app.Id, item.app.Name, item.app.FileName, manifests, item.app.Branch),
 				childApps: childApps,
 				depth:     item.depth,
@@ -432,7 +538,7 @@ func RenderApplicationsFromBothBranchesWithAppOfApps(
 	close(progressDone)
 
 	if firstError != nil {
-		return nil, nil, time.Since(startTime), firstError
+		return nil, nil, warnings, time.Since(startTime), firstError
 	}
 
 	duration := time.Since(startTime)
@@ -441,7 +547,7 @@ func RenderApplicationsFromBothBranchesWithAppOfApps(
 	log.Info().Msgf("🤖 Got %d resources from %s-branch and %d from %s-branch via repo server",
 		len(extractedBaseApps), git.Base, len(extractedTargetApps), git.Target)
 
-	return extractedBaseApps, extractedTargetApps, time.Since(startTime), nil
+	return extractedBaseApps, extractedTargetApps, warnings, time.Since(startTime), nil
 }
 
 // renderAppWithChildDiscovery renders a single application and returns:

@@ -32,7 +32,12 @@ func (p *resourceInfoProvider) IsNamespaced(gk schema.GroupKind) (bool, error) {
 }
 
 // RenderApplicationsFromBothBranches extracts resources from both base and target branches
-// by applying their manifests to the cluster and capturing the resulting resources
+// by applying their manifests to the cluster and capturing the resulting resources.
+//
+// When renderErrorsAsWarnings is true, per-application render failures are
+// collected into the returned []Warning instead of aborting the run. The
+// diff generator renders these warnings in a dedicated section so reviewers
+// still see which apps failed.
 func RenderApplicationsFromBothBranches(
 	argocd *argocdPkg.ArgoCDInstallation,
 	timeout uint64,
@@ -41,23 +46,24 @@ func RenderApplicationsFromBothBranches(
 	targetApps []argoapplication.ArgoResource,
 	prefix string,
 	deleteAfterProcessing bool,
-) ([]ExtractedApp, []ExtractedApp, time.Duration, error) {
+	renderErrorsAsWarnings bool,
+) ([]ExtractedApp, []ExtractedApp, []Warning, time.Duration, error) {
 	startTime := time.Now()
 
 	if err := verifyNoDuplicateAppIds(baseApps); err != nil {
-		return nil, nil, time.Since(startTime), err
+		return nil, nil, nil, time.Since(startTime), err
 	}
 
 	if err := verifyNoDuplicateAppIds(targetApps); err != nil {
-		return nil, nil, time.Since(startTime), err
+		return nil, nil, nil, time.Since(startTime), err
 	}
 
 	if err := VerifyNoApplicationSets(baseApps); err != nil {
-		return nil, nil, time.Since(startTime), err
+		return nil, nil, nil, time.Since(startTime), err
 	}
 
 	if err := VerifyNoApplicationSets(targetApps); err != nil {
-		return nil, nil, time.Since(startTime), err
+		return nil, nil, nil, time.Since(startTime), err
 	}
 
 	// print how many applications are being rendered for each branch
@@ -66,16 +72,18 @@ func RenderApplicationsFromBothBranches(
 	apps := append(baseApps, targetApps...)
 
 	log.Debug().Msg("Applied manifest for both branches")
-	extractedBaseApps, extractedTargetApps, err := getResourcesFromApps(argocd, apps, timeout, maxConcurrency, prefix, deleteAfterProcessing)
+	extractedBaseApps, extractedTargetApps, warnings, err := getResourcesFromApps(argocd, apps, timeout, maxConcurrency, prefix, deleteAfterProcessing, renderErrorsAsWarnings)
 	if err != nil {
-		return nil, nil, time.Since(startTime), fmt.Errorf("failed to get resources: %w", err)
+		return nil, nil, warnings, time.Since(startTime), fmt.Errorf("failed to get resources: %w", err)
 	}
 	log.Debug().Msg("Extracted manifests for both branches")
 
-	return extractedBaseApps, extractedTargetApps, time.Since(startTime), nil
+	return extractedBaseApps, extractedTargetApps, warnings, time.Since(startTime), nil
 }
 
-// getResourcesFromApps extracts resources from Argo CD for a specific branch as ExtractedApp structs
+// getResourcesFromApps extracts resources from Argo CD for a specific branch as ExtractedApp structs.
+// When renderErrorsAsWarnings is true, per-app failures are converted into Warnings and reporting
+// continues; otherwise the first error short-circuits the return like before.
 func getResourcesFromApps(
 	argocd *argocdPkg.ArgoCDInstallation,
 	apps []argoapplication.ArgoResource,
@@ -83,7 +91,8 @@ func getResourcesFromApps(
 	maxConcurrency uint,
 	prefix string,
 	deleteAfterProcessing bool,
-) ([]ExtractedApp, []ExtractedApp, error) {
+	renderErrorsAsWarnings bool,
+) ([]ExtractedApp, []ExtractedApp, []Warning, error) {
 	startTime := time.Now()
 
 	// Get list of namespaced resources for namespace normalization
@@ -91,16 +100,19 @@ func getResourcesFromApps(
 	// without namespace normalization that the controller cache would normally provide
 	namespacedScopedResources, err := argocd.K8sClient.GetListOfNamespacedScopedResources()
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get list of namespaced scoped resources: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to get list of namespaced scoped resources: %w", err)
 	}
 
 	log.Info().Msgf("🤖 Rendering Applications (timeout in %d seconds)", timeout)
 
-	// Process apps in parallel with a worker pool
-	results := make(chan struct {
+	// Each result also carries the source app so that we can build a Warning
+	// with accurate name/path/branch fields when the render fails.
+	type appResult struct {
+		src argoapplication.ArgoResource
 		app ExtractedApp
 		err error
-	}, len(apps))
+	}
+	results := make(chan appResult, len(apps))
 
 	// Create a semaphore channel to limit concurrent workers
 	// If maxConcurrency is 0, use len(apps) to effectively have no limit
@@ -147,20 +159,14 @@ func getResourcesFromApps(
 
 			// If timeout is reached, return an empty extracted app and an error
 			if timeRemaining <= 0 {
-				results <- struct {
-					app ExtractedApp
-					err error
-				}{app: ExtractedApp{}, err: fmt.Errorf("timeout reached before starting to render application: %s", app.GetLongName())}
+				results <- appResult{src: app, err: fmt.Errorf("timeout reached before starting to render application: %s", app.GetLongName())}
 				<-sem
 				return
 			}
 
 			// Get resources from application
 			result, k8sName, err := getResourcesFromApp(argocd, app, timeRemaining, prefix, namespacedScopedResources)
-			results <- struct {
-				app ExtractedApp
-				err error
-			}{app: result, err: err}
+			results <- appResult{src: app, app: result, err: err}
 			if err == nil {
 				renderedApps.Add(1)
 			}
@@ -183,11 +189,23 @@ func getResourcesFromApps(
 	// Collect results
 	extractedBaseApps := make([]ExtractedApp, 0, len(apps))
 	extractedTargetApps := make([]ExtractedApp, 0, len(apps))
+	var warnings []Warning
 	var firstError error
 
 	for range len(apps) {
 		result := <-results
 		if result.err != nil {
+			if renderErrorsAsWarnings {
+				warnings = append(warnings, Warning{
+					AppId:      result.src.Id,
+					AppName:    result.src.Name,
+					SourcePath: result.src.FileName,
+					Branch:     result.src.Branch,
+					Message:    result.err.Error(),
+				})
+				log.Warn().Err(result.err).Str("App", result.src.GetLongName()).Msg("⚠️ Treating application render failure as warning")
+				continue
+			}
 			if firstError == nil {
 				firstError = result.err
 			}
@@ -200,7 +218,7 @@ func getResourcesFromApps(
 		case git.Target:
 			extractedTargetApps = append(extractedTargetApps, result.app)
 		default:
-			return nil, nil, fmt.Errorf("unknown branch type: '%s'", result.app.Branch)
+			return nil, nil, warnings, fmt.Errorf("unknown branch type: '%s'", result.app.Branch)
 		}
 	}
 
@@ -208,7 +226,7 @@ func getResourcesFromApps(
 	close(progressDone)
 
 	if firstError != nil {
-		return nil, nil, firstError
+		return nil, nil, warnings, firstError
 	}
 
 	log.Info().Msgf("🎉 Rendered all %d applications", renderedApps.Load())
@@ -221,7 +239,7 @@ func getResourcesFromApps(
 	duration := time.Since(startTime)
 	log.Info().Msgf("🤖 Got all resources from %d applications from %s-branch and got %d from %s-branch in %s", len(extractedBaseApps), git.Base, len(extractedTargetApps), git.Target, duration.Round(time.Second))
 
-	return extractedBaseApps, extractedTargetApps, nil
+	return extractedBaseApps, extractedTargetApps, warnings, nil
 }
 
 // getResourcesFromApp extracts a single application from the cluster

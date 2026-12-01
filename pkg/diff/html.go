@@ -9,13 +9,18 @@ import (
 )
 
 type HTMLOutput struct {
-	title         string
-	summary       string
-	sections      []HTMLSection
-	statsInfo     StatsInfo
-	selectionInfo SelectionInfo
+	title           string
+	summary         string
+	sections        []HTMLSection
+	statsInfo       StatsInfo
+	selectionInfo   SelectionInfo
+	deletionWarning string // HTML banner rendered when the diff includes deletions
+	warningsSection string // HTML list of per-app render failures (soft errors)
 }
 
+// htmlTemplate mirrors markdownTemplate's structure:
+// title, summary, optional banners, outer <details>Details</details> wrapper
+// containing all per-app sections, optional selection changes, then stats.
 const htmlTemplate = `
 <html>
 <head>
@@ -71,6 +76,25 @@ pre {
 	padding-left: 15px;
 	padding-right: 15px;
 }
+table.kind-summary {
+	width: auto;
+	margin: 10px 0;
+	border-collapse: collapse;
+}
+table.kind-summary th, table.kind-summary td {
+	padding: 4px 10px;
+	border: 1px solid rgb(200, 200, 200);
+	vertical-align: top;
+}
+blockquote {
+	border-left: 4px solid rgb(220, 120, 120);
+	margin: 10px 0;
+	padding: 8px 12px;
+	background: rgb(250, 240, 240);
+}
+.app_header {
+	margin-top: 20px;
+}
 </style>
 </head>
 <body>
@@ -79,10 +103,14 @@ pre {
 
 <p>Summary:</p>
 <pre>%summary%</pre>
-
+%deletion_warning%
+%warnings_section%
+<details>
+<summary>Details</summary>
 <div class="diffs">
 %app_diffs%
 </div>
+</details>
 %selection_changes%
 <pre>%info_box%</pre>
 </div>
@@ -94,6 +122,7 @@ type HTMLSection struct {
 	appName     string
 	filePath    string
 	appURL      string
+	appAction   matching.DiffAction
 	resources   []ResourceSection
 	emptyReason matching.EmptyReason
 }
@@ -110,70 +139,90 @@ func emptyReasonHTML(reason matching.EmptyReason) string {
 	}
 }
 
-const htmlSectionTemplate = `
-<details>
-<summary>
-%summary%
-</summary>
-%body%
-</details>
-`
-
 const htmlLine = `
 	<tr class="%s"><td><pre>%s</pre></td></tr>`
 
-func (h *HTMLSection) printHTMLSection() string {
-	s := htmlSectionTemplate
-
-	// Build summary with optional link
-	var summary string
-	if h.appURL != "" {
-		summary = fmt.Sprintf(`%s [<a href="%s">link</a>] (%s)`,
-			html.EscapeString(h.appName),
-			html.EscapeString(h.appURL),
-			html.EscapeString(h.filePath))
-	} else {
-		summary = fmt.Sprintf(`%s (%s)`,
-			html.EscapeString(h.appName),
-			html.EscapeString(h.filePath))
-	}
-	s = strings.ReplaceAll(s, "%summary%", summary)
-
+// renderHTMLDiffTable renders the +/-/context line table for a single
+// resource diff, identical to the previous behaviour.
+func renderHTMLDiffTable(content string) string {
 	var body strings.Builder
-
-	if len(h.resources) == 0 {
-		fmt.Fprintf(&body, "\n%s\n", emptyReasonHTML(h.emptyReason))
-	} else {
-		for _, r := range h.resources {
-			fmt.Fprintf(&body, "\n<h4 class=\"resource_header\">%s</h4>\n", html.EscapeString(r.Header))
-			if r.IsSkipped {
-				body.WriteString("<p><em>Skipped</em></p>\n")
-			} else {
-				body.WriteString("<div class=\"diff_container\">\n<table>\n")
-				for line := range strings.Lines(r.Content) {
-					line = strings.TrimRight(line, " \t\r\n")
-					if len(line) == 0 {
-						continue
-					}
-					switch line[0] {
-					case '@':
-						fmt.Fprintf(&body, htmlLine, "comment_line", html.EscapeString(line))
-					case '-':
-						fmt.Fprintf(&body, htmlLine, "removed_line", html.EscapeString(line))
-					case '+':
-						fmt.Fprintf(&body, htmlLine, "added_line", html.EscapeString(line))
-					default:
-						fmt.Fprintf(&body, htmlLine, "normal_line", html.EscapeString(line))
-					}
-				}
-				body.WriteString("\n</table>\n</div>\n")
-			}
+	body.WriteString(`<div class="diff_container">` + "\n<table>\n")
+	for line := range strings.Lines(content) {
+		line = strings.TrimRight(line, " \t\r\n")
+		if len(line) == 0 {
+			continue
+		}
+		switch line[0] {
+		case '@':
+			fmt.Fprintf(&body, htmlLine, "comment_line", html.EscapeString(line))
+		case '-':
+			fmt.Fprintf(&body, htmlLine, "removed_line", html.EscapeString(line))
+		case '+':
+			fmt.Fprintf(&body, htmlLine, "added_line", html.EscapeString(line))
+		default:
+			fmt.Fprintf(&body, htmlLine, "normal_line", html.EscapeString(line))
 		}
 	}
+	body.WriteString("\n</table>\n</div>\n")
+	return body.String()
+}
 
-	s = strings.ReplaceAll(s, "%body%", body.String())
+// renderHTMLResourceBlock renders a single resource's heading + diff table
+// under an inner per-action group. Skipped resources emit a small italic
+// placeholder instead of the table.
+func renderHTMLResourceBlock(action resourceAction, r ResourceSection) string {
+	header := resourceMDHeader(r) // same format in both outputs: "Kind namespace/name (apiVersion)"
+	var out strings.Builder
+	fmt.Fprintf(&out, `<h4 class="resource_header">%s</h4>`+"\n", html.EscapeString(header))
+	if r.IsSkipped {
+		out.WriteString("<p><em>Skipped</em></p>\n")
+		return out.String()
+	}
+	// Prepend the @@ pseudo-header into the diff content so the rendered
+	// table carries the same cue as the markdown output.
+	verb := resourceActionVerb(action)
+	content := fmt.Sprintf("@@ Resource %s: %s @@\n%s", verb, header, strings.TrimRight(r.Content, "\n"))
+	out.WriteString(renderHTMLDiffTable(content))
+	return out.String()
+}
 
-	return s
+// printHTMLSection renders one app's section. Structure mirrors the markdown
+// layout: H3 heading, optional per-Kind summary table, then one
+// `<details><summary>Action</summary>` block per action with resource
+// diffs inside.
+func (h *HTMLSection) printHTMLSection() string {
+	var b strings.Builder
+
+	suffix := fmt.Sprintf("(%s)", h.filePath)
+	if h.appURL != "" {
+		suffix = fmt.Sprintf(`(%s) [<a href="%s">link</a>]`, html.EscapeString(h.filePath), html.EscapeString(h.appURL))
+	} else {
+		suffix = fmt.Sprintf("(%s)", html.EscapeString(h.filePath))
+	}
+	fmt.Fprintf(&b, `<h3 class="app_header">%s %s</h3>`+"\n", html.EscapeString(h.appName), suffix)
+	fmt.Fprintf(&b, `<pre>@@ Application %s: %s (%s) @@</pre>`+"\n",
+		appActionVerb(h.appAction), html.EscapeString(h.appName), html.EscapeString(h.filePath))
+
+	if len(h.resources) == 0 {
+		b.WriteString(emptyReasonHTML(h.emptyReason))
+		b.WriteString("\n")
+		return b.String()
+	}
+
+	if tbl := buildKindSummaryTableHTML(h.appAction, h.resources); tbl != "" {
+		b.WriteString("<p>Resources changed (by type):</p>\n")
+		b.WriteString(tbl)
+	}
+
+	for _, group := range groupResourcesByAction(h.appAction, h.resources) {
+		fmt.Fprintf(&b, "<details>\n<summary>%s</summary>\n", resourceActionLabel(group.action))
+		for _, r := range group.resources {
+			b.WriteString(renderHTMLResourceBlock(group.action, r))
+		}
+		b.WriteString("</details>\n")
+	}
+
+	return b.String()
 }
 
 func (h *HTMLOutput) printDiff() string {
@@ -189,6 +238,11 @@ func (h *HTMLOutput) printDiff() string {
 
 	output := strings.ReplaceAll(htmlTemplate, "%title%", h.title)
 	output = strings.ReplaceAll(output, "%summary%", strings.TrimSpace(h.summary))
+	// Optional banners surface above the outer <details>Details</details>
+	// wrapper; collapse to empty when the upstream builders returned empty so
+	// the rendered HTML stays clean for diffs without deletions / soft errors.
+	output = strings.ReplaceAll(output, "%deletion_warning%", h.deletionWarning)
+	output = strings.ReplaceAll(output, "%warnings_section%", h.warningsSection)
 	output = strings.ReplaceAll(output, "%app_diffs%", strings.TrimSpace(sectionsDiff.String()))
 	selection_changes := ""
 	if s := h.selectionInfo.String(); s != "" {

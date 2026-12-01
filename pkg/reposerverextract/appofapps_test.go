@@ -162,3 +162,190 @@ func TestSpecHashOf_NilYaml(t *testing.T) {
 	// Should not panic.
 	assert.NotPanics(t, func() { specHashOf(nil) })
 }
+
+// ── appHasPRRepoSource ────────────────────────────────────────────────────────
+
+// singleSource builds an Application with a single spec.source.
+func singleSource(repoURL string) *unstructured.Unstructured {
+	return makeUnstructuredApp("argocd", "app", map[string]any{
+		"source": map[string]any{
+			"repoURL":        repoURL,
+			"path":           "some/path",
+			"targetRevision": "main",
+		},
+	})
+}
+
+// multiSource builds an Application with a list of spec.sources entries.
+func multiSource(repoURLs ...string) *unstructured.Unstructured {
+	sources := make([]any, 0, len(repoURLs))
+	for _, u := range repoURLs {
+		sources = append(sources, map[string]any{
+			"repoURL":        u,
+			"path":           "some/path",
+			"targetRevision": "main",
+		})
+	}
+	return makeUnstructuredApp("argocd", "app", map[string]any{
+		"sources": sources,
+	})
+}
+
+func TestAppHasPRRepoSource_Nil(t *testing.T) {
+	assert.False(t, appHasPRRepoSource(nil, "padoa/live-apps"),
+		"nil yaml must never match")
+}
+
+func TestAppHasPRRepoSource_EmptyPRRepo(t *testing.T) {
+	// Empty prRepo is a caller bug; short-circuit to false rather than match
+	// every app via strings.Contains(x, "") == true.
+	assert.False(t, appHasPRRepoSource(singleSource("https://github.com/padoa/live-apps.git"), ""),
+		"empty prRepo must short-circuit to false")
+}
+
+func TestAppHasPRRepoSource_SingleSource_Match(t *testing.T) {
+	assert.True(t, appHasPRRepoSource(singleSource("https://github.com/padoa/live-apps.git"), "padoa/live-apps"),
+		"single-source app whose repoURL matches the PR repo must be detected")
+}
+
+func TestAppHasPRRepoSource_SingleSource_NoMatch(t *testing.T) {
+	assert.False(t, appHasPRRepoSource(singleSource("https://github.com/padoa/padoa-helm-repo.git"), "padoa/live-apps"),
+		"single-source app pointing to another repo must not match")
+}
+
+func TestAppHasPRRepoSource_MultiSource_OneMatch(t *testing.T) {
+	// Common live-apps pattern: chart from padoa-charts + values from live-apps.
+	yaml := multiSource(
+		"https://github.com/padoa/padoa-charts.git",
+		"https://github.com/padoa/live-apps.git",
+	)
+	assert.True(t, appHasPRRepoSource(yaml, "padoa/live-apps"),
+		"multi-source app with one PR-repo source must be detected — regression guard for the NestedString(sources,0,...) bug")
+}
+
+func TestAppHasPRRepoSource_MultiSource_NoMatch(t *testing.T) {
+	yaml := multiSource(
+		"https://github.com/padoa/padoa-charts.git",
+		"https://github.com/padoa/padoa-helm-repo.git",
+	)
+	assert.False(t, appHasPRRepoSource(yaml, "padoa/live-apps"),
+		"multi-source app with no PR-repo source must not match")
+}
+
+func TestAppHasPRRepoSource_NoSource(t *testing.T) {
+	yaml := makeUnstructuredApp("argocd", "app", map[string]any{
+		"project": "default", // spec exists but no source/sources
+	})
+	assert.False(t, appHasPRRepoSource(yaml, "padoa/live-apps"),
+		"app with neither source nor sources must not match")
+}
+
+func TestAppHasPRRepoSource_URLShortForm(t *testing.T) {
+	// The --repo flag is often a short "org/repo" slug; repoURLContains
+	// normalises both sides so a full URL source still matches.
+	yaml := singleSource("git@github.com:padoa/live-apps.git")
+	assert.True(t, appHasPRRepoSource(yaml, "padoa/live-apps"),
+		"ssh-form URL must match short-form PR repo slug")
+}
+
+// ── shouldSkipLazy ────────────────────────────────────────────────────────────
+
+func TestShouldSkipLazy_NilInputs(t *testing.T) {
+	a := singleSource("https://github.com/padoa/padoa-helm-repo.git")
+	assert.False(t, shouldSkipLazy(nil, a, "padoa/live-apps"),
+		"nil base must not skip (treat as unpaired → render)")
+	assert.False(t, shouldSkipLazy(a, nil, "padoa/live-apps"),
+		"nil target must not skip (treat as unpaired → render)")
+}
+
+func TestShouldSkipLazy_SameSpecExternal(t *testing.T) {
+	a := singleSource("https://github.com/padoa/padoa-helm-repo.git")
+	b := singleSource("https://github.com/padoa/padoa-helm-repo.git")
+	assert.True(t, shouldSkipLazy(a, b, "padoa/live-apps"),
+		"identical specs + fully external source → skip")
+}
+
+func TestShouldSkipLazy_SameSpecTouchesPRRepo(t *testing.T) {
+	a := multiSource(
+		"https://github.com/padoa/padoa-charts.git",
+		"https://github.com/padoa/live-apps.git",
+	)
+	b := multiSource(
+		"https://github.com/padoa/padoa-charts.git",
+		"https://github.com/padoa/live-apps.git",
+	)
+	assert.False(t, shouldSkipLazy(a, b, "padoa/live-apps"),
+		"identical specs but one source references the PR repo → must render (values may have changed)")
+}
+
+func TestShouldSkipLazy_DifferentSpecs(t *testing.T) {
+	a := singleSource("https://github.com/padoa/padoa-helm-repo.git")
+	b := singleSource("https://github.com/padoa/padoa-charts.git")
+	assert.False(t, shouldSkipLazy(a, b, "padoa/live-apps"),
+		"different repoURLs → different spec hashes → must render")
+}
+
+func TestShouldSkipLazy_SameSpecValuesFileChanged(t *testing.T) {
+	// If only spec.source.helm.valueFiles differs, specHash changes too —
+	// confirming that live-apps-driven spec variations always trigger render.
+	makeA := func() *unstructured.Unstructured {
+		return makeUnstructuredApp("argocd", "app", map[string]any{
+			"source": map[string]any{
+				"repoURL":        "https://github.com/padoa/padoa-helm-repo.git",
+				"path":           "charts/medical",
+				"targetRevision": "main",
+				"helm": map[string]any{
+					"valueFiles": []any{"values.prod-1.yaml"},
+				},
+			},
+		})
+	}
+	makeB := func() *unstructured.Unstructured {
+		return makeUnstructuredApp("argocd", "app", map[string]any{
+			"source": map[string]any{
+				"repoURL":        "https://github.com/padoa/padoa-helm-repo.git",
+				"path":           "charts/medical",
+				"targetRevision": "main",
+				"helm": map[string]any{
+					"valueFiles": []any{"values.prod-2.yaml"}, // different file
+				},
+			},
+		})
+	}
+	assert.False(t, shouldSkipLazy(makeA(), makeB(), "padoa/live-apps"),
+		"differing valueFiles change specHash → must render even for external source")
+}
+
+// ── pairKey ───────────────────────────────────────────────────────────────────
+
+func TestPairKey_SameIdentity(t *testing.T) {
+	a := makeUnstructuredApp("argocd", "root", specA())
+	b := makeUnstructuredApp("argocd", "root", specA())
+	assert.Equal(t, pairKey(a, 1), pairKey(b, 1),
+		"same (namespace, name, depth) must produce the same key — that's how pairs are matched across branches")
+}
+
+func TestPairKey_DifferentNamespaces(t *testing.T) {
+	a := makeUnstructuredApp("argocd", "root", specA())
+	b := makeUnstructuredApp("other", "root", specA())
+	assert.NotEqual(t, pairKey(a, 1), pairKey(b, 1),
+		"pairKey must differentiate by namespace")
+}
+
+func TestPairKey_DifferentDepths(t *testing.T) {
+	a := makeUnstructuredApp("argocd", "root", specA())
+	assert.NotEqual(t, pairKey(a, 1), pairKey(a, 2),
+		"pairKey must differentiate by depth — otherwise same-named apps at different levels incorrectly pair")
+}
+
+func TestPairKey_PrefixCollisionGuard(t *testing.T) {
+	a := makeUnstructuredApp("argo-cd", "app", specA())
+	b := makeUnstructuredApp("argo", "cd-app", specA())
+	assert.NotEqual(t, pairKey(a, 1), pairKey(b, 1),
+		"pairKey must use a separator that prevents prefix collisions between namespace and name")
+}
+
+func TestPairKey_Nil(t *testing.T) {
+	// Must not panic on nil input.
+	assert.NotPanics(t, func() { pairKey(nil, 1) })
+}
