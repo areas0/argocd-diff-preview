@@ -1,0 +1,316 @@
+{
+  "schema": "argocd-diff-preview/v1",
+  "title": "Argo CD Diff Preview",
+  "generatedAt": "X",
+  "totals": {
+    "apps": {
+      "added": 2,
+      "modified": 6,
+      "deleted": 0
+    },
+    "resources": {
+      "added": 5,
+      "modified": 3,
+      "deleted": 0
+    }
+  },
+  "stats": {
+    "applicationCount": 14,
+    "fullDurationSeconds": 0
+  },
+  "warnings": [],
+  "apps": [
+    {
+      "id": "level-1a-app@examples/app-of-apps/apps/root/level-1a.yaml",
+      "name": "level-1a-app",
+      "sourcePath": "examples/app-of-apps/apps/root/level-1a.yaml",
+      "status": "modified",
+      "emptyReason": "none",
+      "kinds": [
+        {
+          "kind": "Application",
+          "added": 1,
+          "modified": 0,
+          "deleted": 0
+        }
+      ],
+      "lines": {
+        "add": 13,
+        "del": 0
+      },
+      "resources": [
+        {
+          "kind": "Application",
+          "apiVersion": "argoproj.io/v1alpha1",
+          "namespace": "argocd",
+          "name": "level-2c-app",
+          "status": "added",
+          "lines": {
+            "add": 13,
+            "del": 0
+          },
+          "skipped": false,
+          "diff": "+apiVersion: argoproj.io/v1alpha1\n+kind: Application\n+metadata:\n+  name: level-2c-app\n+  namespace: argocd\n+spec:\n+  destination:\n+    name: in-cluster\n+    namespace: default\n+  project: default\n+  source:\n+    path: examples/app-of-apps/apps/level-2c\n+    repoURL: https://github.com/dag-andersen/argocd-diff-preview"
+        }
+      ]
+    },
+    {
+      "id": "level-1b-app@examples/app-of-apps/apps/root/level-1b.yaml",
+      "name": "level-1b-app",
+      "sourcePath": "examples/app-of-apps/apps/root/level-1b.yaml",
+      "status": "modified",
+      "emptyReason": "none",
+      "kinds": [
+        {
+          "kind": "ConfigMap",
+          "added": 0,
+          "modified": 1,
+          "deleted": 0
+        }
+      ],
+      "lines": {
+        "add": 1,
+        "del": 1
+      },
+      "resources": [
+        {
+          "kind": "ConfigMap",
+          "apiVersion": "v1",
+          "namespace": "default",
+          "name": "level-1b-config",
+          "oldKind": "ConfigMap",
+          "oldName": "level-1b-config",
+          "oldNamespace": "default",
+          "oldApiVersion": "v1",
+          "status": "modified",
+          "lines": {
+            "add": 1,
+            "del": 1
+          },
+          "skipped": false,
+          "diff": " apiVersion: v1\n data:\n   app: level-1b\n-  color: blue\n+  color: purple\n kind: ConfigMap\n metadata:\n   name: level-1b-config\n   namespace: default"
+        }
+      ]
+    },
+    {
+      "id": "level-1c-prod-app@examples/app-of-apps/apps/root/level-1c-appset.yaml",
+      "name": "level-1c-prod-app",
+      "sourcePath": "examples/app-of-apps/apps/root/level-1c-appset.yaml",
+      "status": "modified",
+      "emptyReason": "none",
+      "kinds": [
+        {
+          "kind": "ConfigMap",
+          "added": 0,
+          "modified": 1,
+          "deleted": 0
+        }
+      ],
+      "lines": {
+        "add": 1,
+        "del": 1
+      },
+      "resources": [
+        {
+          "kind": "ConfigMap",
+          "apiVersion": "v1",
+          "namespace": "default",
+          "name": "level-1c-prod-config",
+          "oldKind": "ConfigMap",
+          "oldName": "level-1c-prod-config",
+          "oldNamespace": "default",
+          "oldApiVersion": "v1",
+          "status": "modified",
+          "lines": {
+            "add": 1,
+            "del": 1
+          },
+          "skipped": false,
+          "diff": " apiVersion: v1\n data:\n   app: level-1c-prod\n-  color: blue\n+  color: purple\n kind: ConfigMap\n metadata:\n   name: level-1c-prod-config\n   namespace: default"
+        }
+      ]
+    },
+    {
+      "id": "level-2a-app@examples/app-of-apps/apps/level-1a/level-2a.yaml",
+      "name": "level-2a-app",
+      "sourcePath": "examples/app-of-apps/apps/level-1a/level-2a.yaml",
+      "status": "modified",
+      "emptyReason": "none",
+      "kinds": [
+        {
+          "kind": "ConfigMap",
+          "added": 0,
+          "modified": 1,
+          "deleted": 0
+        }
+      ],
+      "lines": {
+        "add": 2,
+        "del": 1
+      },
+      "resources": [
+        {
+          "kind": "ConfigMap",
+          "apiVersion": "v1",
+          "namespace": "default",
+          "name": "level-2a-config",
+          "oldKind": "ConfigMap",
+          "oldName": "level-2a-config",
+          "oldNamespace": "default",
+          "oldApiVersion": "v1",
+          "status": "modified",
+          "lines": {
+            "add": 2,
+            "del": 1
+          },
+          "skipped": false,
+          "diff": " apiVersion: v1\n data:\n   app: level-2a\n-  color: green\n+  color: yellow\n+  environment: production\n kind: ConfigMap\n metadata:\n   name: level-2a-config\n   namespace: default"
+        }
+      ]
+    },
+    {
+      "id": "level-2b-app@examples/app-of-apps/apps/level-1a/level-2b.yaml",
+      "name": "level-2b-app",
+      "sourcePath": "examples/app-of-apps/apps/level-1a/level-2b.yaml",
+      "status": "modified",
+      "emptyReason": "none",
+      "kinds": [
+        {
+          "kind": "ConfigMap",
+          "added": 1,
+          "modified": 0,
+          "deleted": 0
+        }
+      ],
+      "lines": {
+        "add": 1,
+        "del": 0
+      },
+      "resources": [
+        {
+          "kind": "ConfigMap",
+          "apiVersion": "v1",
+          "namespace": "default",
+          "name": "level-2b-config",
+          "oldKind": "ConfigMap",
+          "oldName": "level-2b-config",
+          "oldNamespace": "default",
+          "oldApiVersion": "v1",
+          "status": "added",
+          "lines": {
+            "add": 1,
+            "del": 0
+          },
+          "skipped": false,
+          "diff": " apiVersion: v1\n data:\n   app: level-2b\n   color: red\n+  replicas: \"3\"\n kind: ConfigMap\n metadata:\n   name: level-2b-config\n   namespace: default"
+        }
+      ]
+    },
+    {
+      "id": "root-app@examples/app-of-apps/root-app.yaml",
+      "name": "root-app",
+      "sourcePath": "examples/app-of-apps/root-app.yaml",
+      "status": "modified",
+      "emptyReason": "none",
+      "kinds": [
+        {
+          "kind": "ApplicationSet",
+          "added": 1,
+          "modified": 0,
+          "deleted": 0
+        }
+      ],
+      "lines": {
+        "add": 1,
+        "del": 0
+      },
+      "resources": [
+        {
+          "kind": "ApplicationSet",
+          "apiVersion": "argoproj.io/v1alpha1",
+          "namespace": "argocd",
+          "name": "level-1c-appset",
+          "oldKind": "ApplicationSet",
+          "oldName": "level-1c-appset",
+          "oldNamespace": "argocd",
+          "oldApiVersion": "argoproj.io/v1alpha1",
+          "status": "added",
+          "lines": {
+            "add": 1,
+            "del": 0
+          },
+          "skipped": false,
+          "diff": " apiVersion: argoproj.io/v1alpha1\n kind: ApplicationSet\n metadata:\n   name: level-1c-appset\n   namespace: argocd\n spec:\n   generators:\n   - list:\n       elements:\n       - env: prod\n+      - env: staging\n   template:\n     metadata:\n       name: level-1c-{{env}}-app\n       namespace: argocd\n     spec:\n       destination:\n         name: in-cluster\n         namespace: default\n       project: default\n       source:"
+        }
+      ]
+    },
+    {
+      "id": "level-1c-staging-app@examples/app-of-apps/apps/root/level-1c-appset.yaml",
+      "name": "level-1c-staging-app",
+      "sourcePath": "examples/app-of-apps/apps/root/level-1c-appset.yaml",
+      "status": "added",
+      "emptyReason": "none",
+      "kinds": [
+        {
+          "kind": "ConfigMap",
+          "added": 1,
+          "modified": 0,
+          "deleted": 0
+        }
+      ],
+      "lines": {
+        "add": 8,
+        "del": 0
+      },
+      "resources": [
+        {
+          "kind": "ConfigMap",
+          "apiVersion": "v1",
+          "namespace": "default",
+          "name": "level-1c-staging-config",
+          "status": "added",
+          "lines": {
+            "add": 8,
+            "del": 0
+          },
+          "skipped": false,
+          "diff": "+apiVersion: v1\n+data:\n+  app: level-1c-staging\n+  color: orange\n+kind: ConfigMap\n+metadata:\n+  name: level-1c-staging-config\n+  namespace: default"
+        }
+      ]
+    },
+    {
+      "id": "level-2c-app@examples/app-of-apps/apps/level-1a/level-2c.yaml",
+      "name": "level-2c-app",
+      "sourcePath": "examples/app-of-apps/apps/level-1a/level-2c.yaml",
+      "status": "added",
+      "emptyReason": "none",
+      "kinds": [
+        {
+          "kind": "ConfigMap",
+          "added": 1,
+          "modified": 0,
+          "deleted": 0
+        }
+      ],
+      "lines": {
+        "add": 8,
+        "del": 0
+      },
+      "resources": [
+        {
+          "kind": "ConfigMap",
+          "apiVersion": "v1",
+          "namespace": "default",
+          "name": "level-2c-config",
+          "status": "added",
+          "lines": {
+            "add": 8,
+            "del": 0
+          },
+          "skipped": false,
+          "diff": "+apiVersion: v1\n+data:\n+  app: level-2c\n+  color: orange\n+kind: ConfigMap\n+metadata:\n+  name: level-2c-config\n+  namespace: default"
+        }
+      ]
+    }
+  ]
+}
