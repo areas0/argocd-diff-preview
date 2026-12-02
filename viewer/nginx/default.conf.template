@@ -1,0 +1,48 @@
+# Same layout as stack-info-web's nginx: static SPA plus a server-side credential.
+# The read SAS of the diffs container is added here, so the browser never sees it
+# and the storage account needs no CORS.
+
+server {
+  listen 8080;
+  server_name _;
+  root /usr/share/nginx/html;
+  index index.html;
+
+  gzip on;
+  gzip_types text/css application/javascript application/json text/xml;
+
+  # A variable in proxy_pass makes nginx resolve the host at request time.
+  resolver ${NGINX_LOCAL_RESOLVERS} ipv6=off valid=300s;
+
+  # Never forward the SSO cookie or any client credential to the storage account.
+  proxy_set_header Host padoastgargodiff.blob.core.windows.net;
+  proxy_set_header Cookie "";
+  proxy_set_header Authorization "";
+  proxy_set_header X-Forwarded-User "";
+  proxy_ssl_server_name on;
+  proxy_read_timeout 30s;
+
+  # List blobs. Only prefix and marker come from the client; restype, comp and the SAS are fixed here.
+  location = /blob/list {
+    limit_except GET { deny all; }
+    proxy_pass https://padoastgargodiff.blob.core.windows.net/diffs?restype=container&comp=list&maxresults=1000&prefix=$arg_prefix&marker=$arg_marker&${ARGODIFF_READ_SAS};
+    add_header Cache-Control "no-store" always;
+  }
+
+  # Read one blob: <owner>/<repo>/pr-<n>/<sha>/<root>/diff.json|diff.md, nothing else.
+  location ~ ^/blob/get/(?<blobpath>[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\.(json|md))$ {
+    limit_except GET { deny all; }
+    if ($blobpath ~ "\.\.") { return 400; }
+    proxy_pass https://padoastgargodiff.blob.core.windows.net/diffs/$blobpath?${ARGODIFF_READ_SAS};
+    # A diff is immutable for its head sha, so a short browser cache is safe.
+    add_header Cache-Control "private, max-age=300" always;
+  }
+
+  location /blob/ { return 404; }
+
+  # The shell and scripts are not hashed: always revalidate.
+  location / {
+    add_header Cache-Control "no-cache";
+    try_files $uri /index.html;
+  }
+}

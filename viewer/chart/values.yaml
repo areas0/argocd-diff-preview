@@ -1,0 +1,51 @@
+replicaCount: 1
+
+image:
+  repository: padoa.azurecr.io/padoa-tools/argo-diff-viewer
+  tag: ""
+  pullPolicy: IfNotPresent
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Read + list SAS of padoastgargodiff/diffs (no write), added to storage requests by nginx.
+# The Vault key holds the token as `sv=...&sp=rl&sig=...`, a leading "?" is tolerated.
+readSas:
+  vaultPath: secret/staging/infra/argocd-diff-preview
+  vaultKey: diffs-sas-token-ui-read
+
+service:
+  type: ClusterIP
+  port: 8080
+
+ingress:
+  enabled: true
+  className: traefik
+  annotations:
+    kubernetes.io/ingress.class: traefik
+    traefik.ingress.kubernetes.io/router.tls: "true"
+  hosts:
+    - host: argo-diff.aodap-staging.fr
+      paths:
+        - path: /
+          pathType: Prefix
+  middlewares:
+    ssoForwardAuth: true
+
+# Same registry as infra/padoa-charts/static-nginx.
+availableTraefikMiddlewares:
+  ssoForwardAuth:
+    name: sso-forward-auth
+    namespace: traefik-forward-auth
+
+resources:
+  limits:
+    cpu: 200m
+    memory: 128Mi
+  requests:
+    cpu: 20m
+    memory: 32Mi
+
+nodeSelector: {}
+affinity: {}
+tolerations: []

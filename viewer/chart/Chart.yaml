@@ -1,0 +1,6 @@
+apiVersion: v2
+name: argo-diff-viewer
+description: Read-only web viewer of the diff.json files the Argo CD diff preview keeps on blob storage
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
